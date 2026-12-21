@@ -3,86 +3,108 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ContactPulse — VCF & Google Contacts Categorizer</title>
-  <link rel="stylesheet" href="styles.css" />
+  <title>ContactPulse | VCF &amp; Google Contacts Categorizer</title>
+  <link rel="stylesheet" href="./styles.css" />
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-<body>
+<body data-theme="dark">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">CP</span>
+      <div class="brand-logo" aria-hidden="true">CP</div>
       <div>
-        <strong>ContactPulse</strong>
-        <small>Client-side VCF &amp; Google Contacts → Editable XLSX</small>
+        <div class="brand-title">ContactPulse <span class="badge-chip">XLSX</span></div>
+        <div class="brand-sub">Local-first VCF &amp; Google Contacts Categorizer</div>
       </div>
     </div>
-    <div class="actions">
+
+    <div class="topbar-controls">
       <input id="googleClientIdInput" type="text" placeholder="Google OAuth Client ID (optional)" aria-label="Google OAuth Client ID" />
       <button id="connectGoogleBtn" class="btn btn-ghost" type="button">Connect Google</button>
-      <button id="exportXlsxBtn" class="btn btn-primary" type="button" disabled>Export .XLSX</button>
+      <button id="themeToggleBtn" class="btn btn-ghost" type="button" aria-label="Toggle light or dark theme">Light Mode</button>
+      <button id="exportXlsxBtn" class="btn btn-primary" type="button" disabled>Export to Excel (.xlsx)</button>
     </div>
   </header>
 
   <main class="shell">
-    <section class="card upload-zone" id="dropZone">
-      <div>
-        <h2>Import Contacts</h2>
-        <p>Drop an Android <strong>.vcf</strong> export here, pick files, or import from Google Contacts. Everything stays in your browser.</p>
+    <section id="dropZone" class="card dropzone" aria-label="Import VCF contacts">
+      <div class="dropzone-copy">
+        <h1>Extract &amp; Categorize Contacts</h1>
+        <p>Drop Android <strong>.vcf</strong> exports here or select files. All parsing, editing, and Excel export happen locally in your browser.</p>
       </div>
-      <div class="upload-controls">
+      <div class="dropzone-actions">
         <label class="btn btn-secondary">
           Upload .VCF File(s)
           <input id="vcfFileInput" type="file" accept=".vcf,text/vcard,text/x-vcard" multiple hidden />
         </label>
-        <button id="loadSampleBtn" class="btn btn-ghost" type="button">Load Sample</button>
-        <button id="clearAllBtn" class="btn btn-danger" type="button">Clear</button>
+        <button id="clearAllBtn" class="btn btn-danger" type="button">Clear All</button>
       </div>
     </section>
 
-    <section class="kpi-row" id="kpiRow">
-      <div class="kpi"><span>Total</span><strong id="kpiTotal">0</strong></div>
-      <div class="kpi"><span>Close Friend / Family</span><strong id="kpiInner">0</strong></div>
-      <div class="kpi"><span>Professional</span><strong id="kpiPro">0</strong></div>
-      <div class="kpi"><span>Needs Review</span><strong id="kpiReview">0</strong></div>
+    <section class="kpi-grid" aria-label="Contact summary">
+      <article class="kpi-card">
+        <span>Total Contacts</span>
+        <strong id="kpiTotal">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span>Family &amp; Close Friend</span>
+        <strong id="kpiInner">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span>Professional Friend</span>
+        <strong id="kpiPro">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span>Needs Review</span>
+        <strong id="kpiReview">0</strong>
+      </article>
     </section>
 
-    <section class="card toolbar">
-      <input id="searchInput" type="search" placeholder="Search name, phone, email, company, notes..." />
-      <select id="categoryFilter">
-        <option value="ALL">All Categories</option>
-        <option value="Close Friend">Close Friend</option>
-        <option value="Friend">Friend</option>
-        <option value="Professional Friend">Professional Friend</option>
-        <option value="Family">Family</option>
-        <option value="Relative">Relative</option>
-        <option value="Other">Other</option>
-      </select>
-      <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Rules</button>
+    <section class="card filterbar">
+      <div class="filter-inputs">
+        <input id="searchInput" type="search" placeholder="Search name, phone, email, organization, notes..." />
+        <select id="categoryFilter" aria-label="Filter by category">
+          <option value="ALL">All Categories</option>
+          <option value="Professional Friend">Professional Friend</option>
+          <option value="Friend">Friend</option>
+          <option value="Close Friend">Close Friend</option>
+          <option value="Family">Family</option>
+          <option value="Relative">Relative</option>
+          <option value="Other">Other</option>
+        </select>
+        <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Rules</button>
+      </div>
+      <div class="scroll-meta">
+        <span id="visibleCountLabel">Showing 0 contacts</span>
+        <button id="toggleScrollLimitBtn" class="btn btn-ghost btn-sm" type="button">Window: 20 Rows</button>
+      </div>
     </section>
 
-    <section class="card table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Phones</th>
-            <th>Emails</th>
-            <th>Organization / Role</th>
-            <th>Source</th>
-            <th>Category</th>
-            <th>Confidence</th>
-            <th>Notes</th>
-          </tr>
-        </thead>
-        <tbody id="contactsBody">
-          <tr><td colspan="8" class="empty">Upload a .vcf file or connect Google Contacts to begin.</td></tr>
-        </tbody>
-      </table>
+    <section class="card table-card">
+      <div id="tableScrollBox" class="table-scroll is-capped" tabindex="0" aria-label="Contacts table with scroll after 20 rows">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Name</th>
+              <th>Phones</th>
+              <th>Emails</th>
+              <th>Organization / Role</th>
+              <th>Source</th>
+              <th>Category</th>
+              <th>Confidence</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody id="contactsBody">
+            <tr><td colspan="9" class="empty">Upload one or more .vcf files or connect Google Contacts to begin.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
   </main>
 
-  <div id="toast" class="toast hidden" role="status"></div>
-  <script src="app.js"></script>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="./app.js"></script>
 </body>
 </html>
