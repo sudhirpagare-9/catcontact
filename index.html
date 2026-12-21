@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ContactPulse — VCF & Google Contacts Categorizer</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">CP</span>
+      <div>
+        <strong>ContactPulse</strong>
+        <small>Client-side VCF &amp; Google Contacts → Editable XLSX</small>
+      </div>
+    </div>
+    <div class="actions">
+      <input id="googleClientIdInput" type="text" placeholder="Google OAuth Client ID (optional)" aria-label="Google OAuth Client ID" />
+      <button id="connectGoogleBtn" class="btn btn-ghost" type="button">Connect Google</button>
+      <button id="exportXlsxBtn" class="btn btn-primary" type="button" disabled>Export .XLSX</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="card upload-zone" id="dropZone">
+      <div>
+        <h2>Import Contacts</h2>
+        <p>Drop an Android <strong>.vcf</strong> export here, pick files, or import from Google Contacts. Everything stays in your browser.</p>
+      </div>
+      <div class="upload-controls">
+        <label class="btn btn-secondary">
+          Upload .VCF File(s)
+          <input id="vcfFileInput" type="file" accept=".vcf,text/vcard,text/x-vcard" multiple hidden />
+        </label>
+        <button id="loadSampleBtn" class="btn btn-ghost" type="button">Load Sample</button>
+        <button id="clearAllBtn" class="btn btn-danger" type="button">Clear</button>
+      </div>
+    </section>
+
+    <section class="kpi-row" id="kpiRow">
+      <div class="kpi"><span>Total</span><strong id="kpiTotal">0</strong></div>
+      <div class="kpi"><span>Close Friend / Family</span><strong id="kpiInner">0</strong></div>
+      <div class="kpi"><span>Professional</span><strong id="kpiPro">0</strong></div>
+      <div class="kpi"><span>Needs Review</span><strong id="kpiReview">0</strong></div>
+    </section>
+
+    <section class="card toolbar">
+      <input id="searchInput" type="search" placeholder="Search name, phone, email, company, notes..." />
+      <select id="categoryFilter">
+        <option value="ALL">All Categories</option>
+        <option value="Close Friend">Close Friend</option>
+        <option value="Friend">Friend</option>
+        <option value="Professional Friend">Professional Friend</option>
+        <option value="Family">Family</option>
+        <option value="Relative">Relative</option>
+        <option value="Other">Other</option>
+      </select>
+      <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Rules</button>
+    </section>
+
+    <section class="card table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Phones</th>
+            <th>Emails</th>
+            <th>Organization / Role</th>
+            <th>Source</th>
+            <th>Category</th>
+            <th>Confidence</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody id="contactsBody">
+          <tr><td colspan="8" class="empty">Upload a .vcf file or connect Google Contacts to begin.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>
