@@ -1,7 +1,6 @@
-const CATEGORIES = ["Professional Friend", "Friend", "Close Friend", "Family", "Relative", "Other"];
-const THEME_KEY = "catcontact_theme_v3";
-const COL_KEY = "catcontact_cols_v3";
-const DEFAULT_GOOGLE_CLIENT_ID = "936661442646-gfmrj3tk35sfel72ejukj4vd9f08p6cp.apps.googleusercontent.com";
+const CATEGORIES = ["Merged", "Professional Friend", "Friend", "Close Friend", "Family", "Relative", "Other"];
+const THEME_KEY = "catcontact_theme_v4";
+const COL_KEY = "catcontact_cols_v4";
 const CAP_LIMIT = 20;
 
 const FREE_DOMAINS = new Set([
@@ -13,8 +12,11 @@ const ROLE_PREFIX_RE = /^(hr|admin|accounts|billing|finance|sales|marketing|supp
 const TOLL_FREE_RE = /^(1800|1860|0800|800|888|877|866|855|844|833)\d*/;
 
 let contacts = [];
+let mergeAudit = [];
 let capAfter20 = true;
-let tokenClient = null;
+let showArchived = false;
+let currentPage = 0;
+let renderToken = 0;
 let sqlJsPromise = null;
 let passphraseResolver = null;
 const selectedIds = new Set();
@@ -86,7 +88,7 @@ async function exportEncryptedVault() {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveAesKey(pass, salt, "encrypt");
-  const plain = new TextEncoder().encode(JSON.stringify({ exportedAt: new Date().toISOString(), contacts }));
+  const plain = new TextEncoder().encode(JSON.stringify({ exportedAt: new Date().toISOString(), contacts, mergeAudit }));
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
 
   const out = new Uint8Array(salt.length + iv.length + cipher.byteLength);
@@ -99,6 +101,7 @@ async function exportEncryptedVault() {
   a.href = URL.createObjectURL(blob);
   a.download = `contacts-vault-${new Date().toISOString().slice(0, 10)}.enc`;
   a.click();
+  URL.revokeObjectURL(a.href);
   toast("Saved encrypted vault (.enc).");
 }
 
@@ -109,41 +112,28 @@ async function importEncryptedVault(file) {
 
   const buf = new Uint8Array(await file.arrayBuffer());
   if (buf.length < 29) return toast("Invalid encrypted vault file.");
-  const salt = buf.slice(0, 16);
-  const iv = buf.slice(16, 28);
-  const cipher = buf.slice(28);
+  const salt = buf.slice(0, 16), iv = buf.slice(16, 28), cipher = buf.slice(28);
 
   try {
     const key = await deriveAesKey(pass, salt, "decrypt");
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
     const parsed = JSON.parse(new TextDecoder().decode(plain));
     if (!Array.isArray(parsed.contacts)) return toast("Vault payload invalid.");
-    mergeContacts(parsed.contacts);
-    toast(`Unlocked ${parsed.contacts.length} contact(s) into memory.`);
+    contacts = parsed.contacts.map(hydrateContact);
+    mergeAudit = Array.isArray(parsed.mergeAudit) ? parsed.mergeAudit : [];
+    render();
+    toast(`Unlocked ${contacts.length} contact(s) into memory.`);
   } catch (_) {
     toast("Wrong passphrase or corrupted vault.");
   }
 }
 
-function isValidEmail(s) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(s || "").trim());
-}
-
-function cleanPhone(s) {
-  return String(s || "").replace(/[^0-9+]/g, "").replace(/(?!^)\+/g, "");
-}
-
-function normalizeLookupToken(val = "") {
-  return String(val || "").toLowerCase().replace(/[^a-z0-9@.+]/g, "");
-}
-
-function unfoldVcf(raw) {
-  return raw.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "");
-}
-
-function unescapeVcf(val = "") {
-  return val.replace(/\\n/gi, " ").replace(/\\,/g, ",").replace(/\\;/g, ";").replace(/\\\\/g, "\\").trim();
-}
+function isValidEmail(s) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(s || "").trim()); }
+function cleanPhone(s) { return String(s || "").replace(/[^0-9+]/g, "").replace(/(?!^)\+/g, ""); }
+function phoneTail10(p) { const d = String(p || "").replace(/\D/g, ""); return d.length >= 10 ? d.slice(-10) : ""; }
+function normalizeLookupToken(val = "") { return String(val || "").toLowerCase().replace(/[^a-z0-9@.+]/g, ""); }
+function unfoldVcf(raw) { return raw.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, ""); }
+function unescapeVcf(val = "") { return val.replace(/\\n/gi, " ").replace(/\\,/g, ",").replace(/\\;/g, ";").replace(/\\\\/g, "\\").trim(); }
 
 function analyzeContactSignals(rec) {
   const name = String(rec.fullName || "").trim();
@@ -154,7 +144,7 @@ function analyzeContactSignals(rec) {
   const emails = Array.isArray(rec.emails) ? rec.emails : [];
 
   const reasons = [];
-  const score = { Family: 0, Relative: 0, "Close Friend": 0, "Professional Friend": 0, Friend: 0, Other: 0 };
+  const score = { Merged: 0, "Professional Friend": 0, Friend: 0, "Close Friend": 0, Family: 0, Relative: 0, Other: 0 };
   const blob = [name, org, notes, ...labels].join(" ").toLowerCase();
 
   if (/\b(mom|mother|dad|father|wife|husband|spouse|son|daughter|brother|sister|aai|baba|family)\b/i.test(blob)) { score.Family += 5; reasons.push("family cue"); }
@@ -185,16 +175,28 @@ function analyzeContactSignals(rec) {
     else if (/^(\d)\1{6,}$/.test(digits)) { score.Other += 2; reasons.push("placeholder digits"); }
   }
 
-  const best = Object.entries(score).sort((a, b) => b[1] - a[1])[0];
+  const best = Object.entries(score).filter(([k]) => k !== "Merged").sort((a, b) => b[1] - a[1])[0];
   const suggestedCategory = best && best[1] > 0 ? best[0] : "Other";
   const confidence = best && best[1] >= 4 ? "High" : best && best[1] >= 2 ? "Medium" : "Low";
   return { suggestedCategory, confidence, suggestionReason: reasons.length ? `${confidence}: ${reasons.slice(0, 2).join(", ")}` : "Low: no signal" };
 }
 
 function hydrateContact(rec) {
-  const originalCategory = CATEGORIES.includes(rec.originalCategory) ? rec.originalCategory : (CATEGORIES.includes(rec.category) ? rec.category : "Other");
+  const originalCategory = CATEGORIES.includes(rec.originalCategory)
+    ? rec.originalCategory
+    : (CATEGORIES.includes(rec.category) ? rec.category : "Other");
   const sig = analyzeContactSignals(rec);
-  return { ...rec, originalCategory, suggestedCategory: sig.suggestedCategory, suggestionReason: sig.suggestionReason, confidence: rec.confidence === "Manual" ? "Manual" : sig.confidence, category: originalCategory };
+  return {
+    ...rec,
+    recordStatus: rec.recordStatus || "Active",
+    mergedIntoId: rec.mergedIntoId || "",
+    sourceIds: Array.isArray(rec.sourceIds) ? rec.sourceIds : [],
+    originalCategory,
+    suggestedCategory: sig.suggestedCategory,
+    suggestionReason: sig.suggestionReason,
+    confidence: rec.confidence === "Manual" ? "Manual" : sig.confidence,
+    category: originalCategory,
+  };
 }
 
 function parseVcfContacts(rawText, sourceName) {
@@ -216,7 +218,7 @@ function parseVcfContacts(rawText, sourceName) {
       else if (prop.startsWith("EMAIL")) { const em = val.toLowerCase(); if (isValidEmail(em)) emails.add(em); }
     }
     if (!fullName && !phones.size && !emails.size) continue;
-    out.push(hydrateContact({ id: crypto.randomUUID(), fullName: fullName || [...emails][0] || [...phones][0], phones: [...phones], emails: [...emails], organization: org, source: `VCF: ${sourceName}`, labels: [], notes, originalCategory: "Other", category: "Other", confidence: "Low" }));
+    out.push(hydrateContact({ id: crypto.randomUUID(), fullName: fullName || [...emails][0] || [...phones][0], phones: [...phones], emails: [...emails], organization: org, source: `VCF: ${sourceName}`, labels: [], notes, originalCategory: "Other", confidence: "Low" }));
   }
   return out;
 }
@@ -238,7 +240,7 @@ function mapGenericObjectToContact(obj, sourceLabel) {
   const notes = pick([/note|remark|comment|bio|desc/i]);
   const origCat = pick([/category|group|label|type|relation/i]);
   if (!fullName && !phones.length && !emails.length) return null;
-  return hydrateContact({ id: crypto.randomUUID(), fullName: fullName || emails[0] || phones[0], phones, emails, organization: org, source: sourceLabel, labels: [], notes, originalCategory: CATEGORIES.includes(origCat) ? origCat : "Other", category: "Other", confidence: CATEGORIES.includes(origCat) ? "Manual" : "Low" });
+  return hydrateContact({ id: crypto.randomUUID(), fullName: fullName || emails[0] || phones[0], phones, emails, organization: org, source: sourceLabel, labels: [], notes, originalCategory: CATEGORIES.includes(origCat) ? origCat : "Other", confidence: CATEGORIES.includes(origCat) ? "Manual" : "Low" });
 }
 
 async function parseSpreadsheetFile(file) {
@@ -277,9 +279,7 @@ async function parseSqliteDbFile(file) {
         if (rec) out.push(rec);
       }
     }
-  } finally {
-    db.close();
-  }
+  } finally { db.close(); }
   return out;
 }
 
@@ -289,43 +289,137 @@ async function parseJsonFile(file) {
   return arr.map((item) => mapGenericObjectToContact(item, `JSON: ${file.name}`)).filter(Boolean);
 }
 
-function mergeContacts(incoming) {
-  const map = new Map();
-  const keyOf = (c) => (c.emails[0] || c.phones[0] || c.fullName).toLowerCase().trim();
-  for (const c of contacts) map.set(keyOf(c), hydrateContact(c));
-  for (const item of incoming) {
-    const k = keyOf(item);
-    if (!map.has(k)) map.set(k, hydrateContact(item));
-    else {
-      const prev = map.get(k);
-      map.set(k, hydrateContact({ ...prev, phones: [...new Set([...prev.phones, ...item.phones])], emails: [...new Set([...prev.emails, ...item.emails])], organization: prev.organization || item.organization, notes: [prev.notes, item.notes].filter(Boolean).join(" | "), labels: [...new Set([...prev.labels, ...item.labels])] }));
+function findDuplicateClusters() {
+  const active = contacts.filter((c) => c.recordStatus !== "Archived");
+  const parent = new Map(active.map((c) => [c.id, c.id]));
+  const find = (x) => {
+    while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); }
+    return x;
+  };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+
+  const keyToId = new Map();
+  for (const c of active) {
+    const keys = [
+      ...c.emails.map((e) => `em:${e.toLowerCase()}`),
+      ...c.phones.map((p) => phoneTail10(p)).filter(Boolean).map((t) => `ph:${t}`),
+    ];
+    for (const k of keys) {
+      if (keyToId.has(k)) union(keyToId.get(k), c.id);
+      else keyToId.set(k, c.id);
     }
   }
-  contacts = [...map.values()];
-  render();
+
+  const groups = new Map();
+  for (const c of active) {
+    const r = find(c.id);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(c);
+  }
+  return [...groups.values()].filter((g) => g.length > 1);
 }
 
-function getFilteredContacts() {
+function mergeClusterNonDestructive(clusterIds) {
+  const idSet = new Set(clusterIds);
+  const sources = contacts.filter((c) => idSet.has(c.id) && c.recordStatus !== "Archived");
+  if (sources.length < 2) return;
+
+  const mergedId = `mrg_${crypto.randomUUID().slice(0, 8)}`;
+  const primary = [...sources].sort((a, b) => (b.fullName || "").length - (a.fullName || "").length)[0];
+  const phones = [...new Set(sources.flatMap((s) => s.phones))];
+  const emails = [...new Set(sources.flatMap((s) => s.emails))];
+  const orgs = [...new Set(sources.map((s) => s.organization).filter(Boolean))];
+  const notes = [...new Set(sources.map((s) => s.notes).filter(Boolean))].join(" | ");
+
+  // Keep every original source record untouched, only marking it Archived with mergedIntoId
+  contacts = contacts.map((c) => (idSet.has(c.id) ? { ...c, recordStatus: "Archived", mergedIntoId: mergedId } : c));
+
+  const mergedRecord = hydrateContact({
+    id: mergedId,
+    fullName: primary.fullName,
+    phones,
+    emails,
+    organization: orgs.join(" • "),
+    source: `Merged (${sources.length} originals)`,
+    labels: [...new Set(sources.flatMap((s) => s.labels || []))],
+    notes,
+    originalCategory: "Merged",
+    confidence: "Manual",
+    recordStatus: "Merged",
+    sourceIds: sources.map((s) => s.id),
+  });
+
+  contacts.unshift(mergedRecord);
+  mergeAudit.push({
+    mergedId,
+    mergedAt: new Date().toISOString(),
+    sourceIds: sources.map((s) => s.id),
+    sourceNames: sources.map((s) => s.fullName),
+  });
+
+  render();
+  openMergeModal();
+  toast(`Created Merged record (${sources.length} originals preserved).`);
+}
+
+function openMergeModal() {
+  const clusters = findDuplicateClusters();
+  const list = $("mergeClustersList");
+  if (!clusters.length) {
+    list.innerHTML = `<p class="muted">No duplicate clusters detected among active contacts.</p>`;
+  } else {
+    list.innerHTML = clusters.map((g, i) => `
+      <div class="cluster-item">
+        <div class="modal-head">
+          <strong>Cluster #${i + 1} (${g.length} records)</strong>
+          <button type="button" class="btn btn-primary btn-sm do-merge-btn" data-ids="${esc(g.map((x) => x.id).join(","))}">
+            Create Merged Record (Keep Originals)
+          </button>
+        </div>
+        <div class="cluster-sources">
+          ${g.map((c) => `<div>• <strong>${esc(c.fullName)}</strong> — ${esc(c.phones.join(", ") || "no phone")} — ${esc(c.emails.join(", ") || "no email")} <em>(${esc(c.originalCategory)})</em></div>`).join("")}
+        </div>
+      </div>
+    `).join("");
+  }
+  $("mergeModal").classList.remove("hidden");
+}
+
+function getVisibleContacts() {
   const q = $("searchInput").value.trim().toLowerCase();
   const origCat = $("categoryFilter").value;
   const sugCat = $("suggestedFilter").value;
+
   return contacts.filter((c) => {
-    if (origCat !== "ALL" && (c.originalCategory || "Other") !== origCat) return false;
+    if (!showArchived && c.recordStatus === "Archived") return false;
+    if (origCat !== "ALL" && c.originalCategory !== origCat) return false;
     if (sugCat !== "ALL" && c.suggestedCategory !== sugCat) return false;
     if (!q) return true;
     return [c.fullName, c.organization, c.notes, c.source, c.originalCategory, c.suggestedCategory, c.suggestionReason, ...c.phones, ...c.emails].join(" ").toLowerCase().includes(q);
   });
 }
 
+function updateKpis() {
+  const activePool = contacts.filter((c) => c.recordStatus !== "Archived");
+  const eff = (c) => (c.confidence === "Manual" ? c.originalCategory : c.suggestedCategory) || "Other";
+  $("kpiTotal").textContent = activePool.length.toLocaleString();
+  $("kpiMerged").textContent = activePool.filter((c) => c.originalCategory === "Merged").length.toLocaleString();
+  $("kpiPro").textContent = activePool.filter((c) => eff(c) === "Professional Friend").length.toLocaleString();
+  $("kpiReview").textContent = activePool.filter((c) => c.confidence === "Low" || eff(c) === "Other").length.toLocaleString();
+}
+
 function renderAnalytics() {
-  const total = contacts.length;
-  $("chartTotalHint").textContent = `${total.toLocaleString()} records`;
+  const pool = contacts.filter((c) => c.recordStatus !== "Archived");
+  const total = pool.length;
+  $("chartTotalHint").textContent = `${total.toLocaleString()} active`;
+
   const counts = Object.fromEntries(CATEGORIES.map((k) => [k, 0]));
   const conf = { High: 0, Medium: 0, Manual: 0, Low: 0 };
   let corpCount = 0, freeCount = 0;
 
-  for (const c of contacts) {
-    counts[c.suggestedCategory || "Other"] = (counts[c.suggestedCategory || "Other"] || 0) + 1;
+  for (const c of pool) {
+    const k = c.originalCategory === "Merged" ? "Merged" : (c.suggestedCategory || "Other");
+    counts[k] = (counts[k] || 0) + 1;
     conf[c.confidence] = (conf[c.confidence] || 0) + 1;
     for (const em of c.emails) {
       const dom = em.split("@")[1] || "";
@@ -339,7 +433,7 @@ function renderAnalytics() {
   const maxDom = Math.max(1, corpCount, freeCount);
   $("domainBars").innerHTML = [["Corporate / Org", corpCount], ["Free / Personal", freeCount]].map(([l, v]) => `<div class="bar-row"><span>${l}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / maxDom) * 100)}%"></div></div><strong>${v}</strong></div>`).join("");
 
-  const colors = { High: "#34d399", Medium: "#fbbf24", Manual: "#38bdf8", Low: "#94a3b8" };
+  const colors = { High: "#10b981", Medium: "#f59e0b", Manual: "#0284c7", Low: "#94a3b8" };
   const circ = 2 * Math.PI * 44;
   let offset = 0;
   const arcs = total > 0 ? Object.entries(conf).filter(([, v]) => v > 0).map(([k, v]) => {
@@ -347,56 +441,89 @@ function renderAnalytics() {
     const svgEl = `<circle cx="70" cy="70" r="44" fill="none" stroke="${colors[k]}" stroke-width="16" stroke-dasharray="${len} ${circ}" stroke-dashoffset="${-offset}" transform="rotate(-90 70 70)" />`;
     offset += len;
     return svgEl;
-  }).join("") : `<circle cx="70" cy="70" r="44" fill="none" stroke="#334155" stroke-width="16" />`;
+  }).join("") : `<circle cx="70" cy="70" r="44" fill="none" stroke="#94a3b8" stroke-width="16" />`;
 
   $("confidenceDonut").innerHTML = `${arcs}<text x="70" y="74" text-anchor="middle" fill="currentColor" font-size="16" font-weight="800">${total}</text>`;
   $("confidenceLegend").innerHTML = Object.entries(conf).map(([k, v]) => `<div class="legend-item"><span class="legend-dot" style="background:${colors[k]}"></span><span>${k}: <strong>${v}</strong></span></div>`).join("");
 }
 
-function render() {
-  const filtered = getFilteredContacts();
-  $("kpiTotal").textContent = contacts.length.toLocaleString();
-  $("kpiInner").textContent = contacts.filter((c) => c.originalCategory === "Family" || c.originalCategory === "Close Friend").length.toLocaleString();
-  $("kpiPro").textContent = contacts.filter((c) => c.originalCategory === "Professional Friend").length.toLocaleString();
-  $("kpiReview").textContent = contacts.filter((c) => c.originalCategory === "Other").length.toLocaleString();
-  $("exportXlsxBtn").disabled = contacts.length === 0;
-  $("exportEncryptedBtn").disabled = contacts.length === 0;
-
-  const scrollBox = $("tableScrollBox");
-  const shouldCap = capAfter20 && filtered.length > CAP_LIMIT;
-  scrollBox.classList.toggle("is-capped", shouldCap);
-  scrollBox.classList.toggle("is-expanded", !shouldCap);
-  $("toggleScrollLimitBtn").textContent = capAfter20 ? `Window: ${CAP_LIMIT} Rows (Scroll)` : "Window: All Rows";
-  $("visibleCountLabel").textContent = shouldCap ? `Showing ${filtered.length} matched (scroll after ${CAP_LIMIT} rows)` : `Showing ${filtered.length} of ${contacts.length} contacts`;
-
-  const visibleSelected = filtered.filter((c) => selectedIds.has(c.id)).length;
-  $("selectedCountLabel").textContent = String(selectedIds.size);
-  $("applyBulkSelectedBtn").disabled = selectedIds.size === 0;
-  $("selectAllVisibleCb").checked = filtered.length > 0 && visibleSelected === filtered.length;
-
-  renderAnalytics();
-
-  const tbody = $("contactsBody");
-  if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="11" class="empty">Tick consent above, then upload a contact file or connect Google.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = filtered.map((c, idx) => `
-    <tr data-id="${esc(c.id)}">
-      <td><input type="checkbox" class="row-cb" ${selectedIds.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.fullName)}" /></td>
+function buildRowHtml(c, idx) {
+  const archived = c.recordStatus === "Archived";
+  const checked = selectedIds.has(c.id) ? "checked" : "";
+  return `
+    <tr data-id="${esc(c.id)}" class="${archived ? "is-archived" : ""}">
+      <td><input type="checkbox" class="row-cb" ${checked} aria-label="Select ${esc(c.fullName)}" /></td>
       <td>${idx + 1}</td>
       <td contenteditable="true" data-field="fullName">${esc(c.fullName)}</td>
       <td contenteditable="true" data-field="phones">${esc(c.phones.join(" | "))}</td>
       <td contenteditable="true" data-field="emails">${esc(c.emails.join(" | "))}</td>
       <td contenteditable="true" data-field="organization">${esc(c.organization)}</td>
-      <td>${esc(c.source)}</td>
+      <td>${esc(c.source)}${archived ? " [Archived]" : ""}</td>
       <td><select class="row-select">${CATEGORIES.map((opt) => `<option value="${opt}" ${c.originalCategory === opt ? "selected" : ""}>${opt}</option>`).join("")}</select></td>
       <td><div class="suggest-wrap"><span class="suggest-tag">${esc(c.suggestedCategory || "Other")}</span><button type="button" class="btn btn-ghost btn-sm accept-one-btn" data-id="${esc(c.id)}">Use</button></div></td>
       <td class="reason-text">${esc(c.suggestionReason || "")}</td>
       <td contenteditable="true" data-field="notes">${esc(c.notes)}</td>
     </tr>
-  `).join("");
+  `;
+}
+
+function render() {
+  const token = ++renderToken;
+  const filtered = getVisibleContacts();
+  const clusters = findDuplicateClusters();
+
+  updateKpis();
+  $("clusterCountBadge").textContent = String(clusters.length);
+  $("openMergeModalBtn").disabled = clusters.length === 0;
+  $("exportXlsxBtn").disabled = contacts.length === 0;
+  $("exportEncryptedBtn").disabled = contacts.length === 0;
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / CAP_LIMIT));
+  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  if (currentPage < 0) currentPage = 0;
+
+  const shouldCap = capAfter20 && filtered.length > CAP_LIMIT;
+  $("tableScrollBox").classList.toggle("is-capped", shouldCap);
+  $("tableScrollBox").classList.toggle("is-expanded", !shouldCap);
+  $("toggleScrollLimitBtn").textContent = capAfter20 ? `Window: ${CAP_LIMIT} Rows` : "Window: All Rows";
+  $("prevPageBtn").disabled = !shouldCap || currentPage <= 0;
+  $("nextPageBtn").disabled = !shouldCap || currentPage >= totalPages - 1;
+  $("pageIndicator").textContent = `Page ${currentPage + 1} / ${totalPages}`;
+  $("visibleCountLabel").textContent = shouldCap
+    ? `Showing ${Math.min(CAP_LIMIT, filtered.length - currentPage * CAP_LIMIT)} of ${filtered.length}`
+    : `Showing ${filtered.length} records`;
+
+  const slice = shouldCap ? filtered.slice(currentPage * CAP_LIMIT, (currentPage + 1) * CAP_LIMIT) : filtered;
+  const visibleSelected = slice.filter((c) => selectedIds.has(c.id)).length;
+  $("selectedCountLabel").textContent = String(selectedIds.size);
+  $("applyBulkSelectedBtn").disabled = selectedIds.size === 0;
+  $("selectAllVisibleCb").checked = slice.length > 0 && visibleSelected === slice.length;
+
+  renderAnalytics();
+
+  const tbody = $("contactsBody");
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="11" class="empty">Tick consent above, then upload a contact file.</td></tr>`;
+    return;
+  }
+
+  if (shouldCap || slice.length <= 250) {
+    const base = shouldCap ? currentPage * CAP_LIMIT : 0;
+    tbody.innerHTML = slice.map((c, i) => buildRowHtml(c, base + i)).join("");
+    return;
+  }
+
+  tbody.innerHTML = "";
+  let i = 0;
+  const pump = () => {
+    if (token !== renderToken) return;
+    const chunk = slice.slice(i, i + 250);
+    if (!chunk.length) return;
+    tbody.insertAdjacentHTML("beforeend", chunk.map((c, off) => buildRowHtml(c, i + off)).join(""));
+    i += 250;
+    if (i < slice.length) requestAnimationFrame(pump);
+  };
+  requestAnimationFrame(pump);
 }
 
 function initColumnResizers() {
@@ -429,64 +556,36 @@ function initColumnResizers() {
   });
 }
 
-function applyBulkCategory(categoryValue, matcherFn) {
-  let updated = 0;
-  contacts = contacts.map((c) => (matcherFn(c) ? (updated += 1, { ...c, originalCategory: categoryValue, category: categoryValue, confidence: "Manual" }) : c));
-  render();
-  toast(`Updated ${updated} contact(s) to "${categoryValue}".`);
-}
-
 function exportToExcel() {
   if (!contacts.length || !window.XLSX) return;
-  const rows = contacts.map((c, i) => ({
-    "#": i + 1, "Full Name": c.fullName, "Phones": c.phones.join(" | "), "Emails": c.emails.join(" | "),
+  const active = contacts.filter((c) => c.recordStatus !== "Archived");
+  const archived = contacts.filter((c) => c.recordStatus === "Archived");
+
+  const toSheetRows = (list) => list.map((c, i) => ({
+    "#": i + 1, "ID": c.id, "Status": c.recordStatus, "Merged Into": c.mergedIntoId || "",
+    "Full Name": c.fullName, "Phones": c.phones.join(" | "), "Emails": c.emails.join(" | "),
     "Organization / Role": c.organization, "Source": c.source,
-    "Original Category": c.originalCategory || "Other", "Suggested Category": c.suggestedCategory || "Other",
-    "Signal / Reason": c.suggestionReason || "", "Notes": c.notes,
+    "Original Category": c.originalCategory, "Suggested Category": c.suggestedCategory,
+    "Signal / Reason": c.suggestionReason, "Notes": c.notes,
   }));
+
   const catCounts = Object.fromEntries(CATEGORIES.map((k) => [k, 0]));
-  for (const c of contacts) catCounts[c.suggestedCategory || "Other"] = (catCounts[c.suggestedCategory || "Other"] || 0) + 1;
-  const summaryRows = CATEGORIES.map((Category) => ({ Category, "Suggested Count": catCounts[Category] || 0 }));
+  for (const c of active) catCounts[c.originalCategory] = (catCounts[c.originalCategory] || 0) + 1;
 
   const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws["!cols"] = [{ wch: 6 }, { wch: 26 }, { wch: 24 }, { wch: 28 }, { wch: 26 }, { wch: 20 }, { wch: 22 }, { wch: 22 }, { wch: 30 }, { wch: 32 }];
-  XLSX.utils.book_append_sheet(wb, ws, "Contacts");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), "Summary");
-  XLSX.writeFile(wb, `contacts-categorized-${new Date().toISOString().slice(0, 10)}.xlsx`);
-  toast("Exported Contacts + Summary (.xlsx).");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(toSheetRows(active)), "Contacts");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mergeAudit), "Merged_Audit");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(toSheetRows(archived)), "Archived_Sources");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(CATEGORIES.map((Category) => ({ Category, Count: catCounts[Category] || 0 }))), "Summary");
+  XLSX.writeFile(wb, `contacts-safe-merge-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  toast("Exported Contacts, Merged_Audit, Archived_Sources & Summary (.xlsx).");
 }
 
-function connectGoogle() {
-  if (!requireConsent()) return;
-  const emailHint = ($("googleEmailInput")?.value || "").trim().toLowerCase();
-  if (!DEFAULT_GOOGLE_CLIENT_ID.endsWith(".apps.googleusercontent.com")) return toast("Missing Google Client ID.");
-  if (!window.google?.accounts?.oauth2) return toast("Google Identity script still loading.");
-
-  tokenClient = window.google.accounts.oauth2.initTokenClient({
-    client_id: DEFAULT_GOOGLE_CLIENT_ID,
-    scope: "https://www.googleapis.com/auth/contacts.readonly",
-    callback: async (resp) => {
-      if (resp.error) return toast(`Google OAuth error: ${resp.error}`);
-      const r = await fetch("https://people.googleapis.com/v1/people/me/connections?personFields=names,phoneNumbers,emailAddresses,organizations,biographies&pageSize=200", {
-        headers: { Authorization: `Bearer ${resp.access_token}` },
-      });
-      if (!r.ok) return toast("Google Contacts fetch failed; verify People API, test user & JS origin.");
-      const data = await r.json();
-      const mapped = (data.connections || []).map((p) => hydrateContact({
-        id: crypto.randomUUID(),
-        fullName: p.names?.[0]?.displayName || "Unnamed",
-        phones: (p.phoneNumbers || []).map((x) => cleanPhone(x.value)).filter((x) => x.length >= 6),
-        emails: (p.emailAddresses || []).map((x) => String(x.value || "").toLowerCase()).filter(isValidEmail),
-        organization: [p.organizations?.[0]?.name, p.organizations?.[0]?.title].filter(Boolean).join(" • "),
-        source: "Google Contacts", labels: [], notes: p.biographies?.[0]?.value || "",
-        originalCategory: "Other", category: "Other", confidence: "Low",
-      }));
-      mergeContacts(mapped);
-      toast(`Imported ${mapped.length} contacts from Google.`);
-    },
-  });
-  tokenClient.requestAccessToken(emailHint ? { prompt: "select_account", login_hint: emailHint } : { prompt: "select_account" });
+function applyBulkCategory(cat, matcher) {
+  let updated = 0;
+  contacts = contacts.map((c) => (matcher(c) ? (updated += 1, { ...c, originalCategory: cat, category: cat, confidence: "Manual" }) : c));
+  render();
+  toast(`Updated ${updated} contact(s) to "${cat}".`);
 }
 
 async function handleFiles(fileList) {
@@ -501,19 +600,28 @@ async function handleFiles(fileList) {
       else if (["db", "sqlite", "sqlite3"].includes(ext)) parsed.push(...(await parseSqliteDbFile(f)));
       else if (ext === "mdb" || ext === "accdb") skipped.push(`${f.name} (export to .xlsx/.csv first)`);
       else skipped.push(`${f.name} (unsupported)`);
-    } catch (err) {
-      skipped.push(`${f.name} (${err.message || "error"})`);
-    }
+    } catch (err) { skipped.push(`${f.name} (${err.message || "error"})`); }
   }
-  if (parsed.length) { mergeContacts(parsed); toast(`Imported ${parsed.length} contact(s).${skipped.length ? ` Skipped: ${skipped.join("; ")}` : ""}`); }
-  else toast(skipped.length ? `Skipped: ${skipped.join("; ")}` : "No valid contacts found.");
+  if (parsed.length) {
+    contacts = [...contacts, ...parsed];
+    render();
+    toast(`Imported ${parsed.length} contact(s).${skipped.length ? ` Skipped: ${skipped.join("; ")}` : ""}`);
+  } else toast(skipped.length ? `Skipped: ${skipped.join("; ")}` : "No valid contacts found.");
 }
 
 $("vcfFileInput").addEventListener("change", (e) => handleFiles(e.target.files));
 $("dropZone").addEventListener("dragover", (e) => { e.preventDefault(); $("dropZone").classList.add("is-dragover"); });
 $("dropZone").addEventListener("dragleave", () => $("dropZone").classList.remove("is-dragover"));
 $("dropZone").addEventListener("drop", (e) => { e.preventDefault(); $("dropZone").classList.remove("is-dragover"); handleFiles(e.dataTransfer.files); });
-$("selectAllVisibleCb").addEventListener("change", (e) => { const vis = getFilteredContacts(); vis.forEach((c) => (e.target.checked ? selectedIds.add(c.id) : selectedIds.delete(c.id))); render(); });
+$("openMergeModalBtn").addEventListener("click", openMergeModal);
+$("closeMergeModalBtn").addEventListener("click", () => $("mergeModal").classList.add("hidden"));
+$("mergeClustersList").addEventListener("click", (e) => {
+  const btn = e.target.closest(".do-merge-btn");
+  if (!btn) return;
+  mergeClusterNonDestructive(btn.dataset.ids.split(",").filter(Boolean));
+});
+$("showArchivedCb").addEventListener("change", (e) => { showArchived = e.target.checked; currentPage = 0; render(); });
+$("selectAllVisibleCb").addEventListener("change", (e) => { const vis = getVisibleContacts(); vis.forEach((c) => (e.target.checked ? selectedIds.add(c.id) : selectedIds.delete(c.id))); render(); });
 $("contactsBody").addEventListener("change", (e) => {
   const id = e.target.closest("tr")?.dataset.id;
   if (!id) return;
@@ -537,7 +645,8 @@ $("contactsBody").addEventListener("blur", (e) => {
   else if (field === "emails") row.emails = text ? text.split("|").map((x) => x.trim().toLowerCase()).filter(isValidEmail) : [];
   else row[field] = text;
   contacts = contacts.map((c) => (c.id === id ? hydrateContact(row) : c));
-  render();
+  updateKpis();
+  renderAnalytics();
 }, true);
 
 $("applyBulkSelectedBtn").addEventListener("click", () => applyBulkCategory($("bulkCategorySelect").value, (c) => selectedIds.has(c.id)));
@@ -548,26 +657,27 @@ $("applyBulkListBtn").addEventListener("click", () => {
 });
 $("acceptAllSuggestionsBtn").addEventListener("click", () => {
   let count = 0;
-  contacts = contacts.map((c) => (c.confidence !== "Low" && c.suggestedCategory ? (count += 1, { ...c, originalCategory: c.suggestedCategory, category: c.suggestedCategory, confidence: "Manual" }) : c));
+  contacts = contacts.map((c) => (c.recordStatus !== "Archived" && c.confidence !== "Low" && c.suggestedCategory ? (count += 1, { ...c, originalCategory: c.suggestedCategory, category: c.suggestedCategory, confidence: "Manual" }) : c));
   render();
   toast(`Accepted ${count} suggestion(s).`);
 });
 
-$("searchInput").addEventListener("input", render);
-$("categoryFilter").addEventListener("change", render);
-$("suggestedFilter").addEventListener("change", render);
+$("searchInput").addEventListener("input", () => { currentPage = 0; render(); });
+$("categoryFilter").addEventListener("change", () => { currentPage = 0; render(); });
+$("suggestedFilter").addEventListener("change", () => { currentPage = 0; render(); });
 $("reclassifyBtn").addEventListener("click", () => { contacts = contacts.map((c) => hydrateContact({ ...c, confidence: "Low" })); render(); toast("Re-evaluated signals."); });
+$("prevPageBtn").addEventListener("click", () => { currentPage = Math.max(0, currentPage - 1); render(); });
+$("nextPageBtn").addEventListener("click", () => { currentPage += 1; render(); });
 $("toggleScrollLimitBtn").addEventListener("click", () => { capAfter20 = !capAfter20; render(); });
 $("themeSelect").addEventListener("change", (e) => setTheme(e.target.value));
 $("exportXlsxBtn").addEventListener("click", exportToExcel);
 $("exportEncryptedBtn").addEventListener("click", exportEncryptedVault);
 $("importEncryptedInput").addEventListener("change", (e) => importEncryptedVault(e.target.files?.[0]));
-$("wipeMemoryBtn").addEventListener("click", () => { contacts = []; selectedIds.clear(); render(); toast("Wiped contact memory."); });
-$("connectGoogleBtn").addEventListener("click", connectGoogle);
-$("clearAllBtn").addEventListener("click", () => { contacts = []; selectedIds.clear(); render(); toast("Cleared table."); });
+$("wipeMemoryBtn").addEventListener("click", () => { contacts = []; mergeAudit = []; selectedIds.clear(); render(); toast("Wiped contact memory."); });
+$("clearAllBtn").addEventListener("click", () => { contacts = []; mergeAudit = []; selectedIds.clear(); render(); toast("Cleared table."); });
 $("passCancelBtn").addEventListener("click", () => closePassphraseModal(null));
 $("passConfirmBtn").addEventListener("click", () => closePassphraseModal($("passphraseInput").value));
 
-setTheme(localStorage.getItem(THEME_KEY) || "neon-slate");
+setTheme(localStorage.getItem(THEME_KEY) || "daylight-sky");
 initColumnResizers();
 render();
