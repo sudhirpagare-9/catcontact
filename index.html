@@ -7,37 +7,37 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://accounts.google.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://people.googleapis.com https://oauth2.googleapis.com https://accounts.google.com; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+    content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
   />
-  <title>ContactPulse | GDPR &amp; DPDPA Contacts Intelligence</title>
+  <title>ContactPulse | Non-Destructive Merge &amp; Contacts Intelligence</title>
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-<body data-theme="neon-slate">
+<body data-theme="daylight-sky">
   <header class="topbar">
     <div class="brand">
       <div class="brand-logo" aria-hidden="true">CP</div>
       <div>
-        <div class="brand-title">ContactPulse <span class="badge-chip">GDPR • DPDPA</span></div>
-        <div class="brand-sub">Zero-backend local contact parser &amp; encrypted vault export</div>
+        <div class="brand-title">ContactPulse <span class="badge-chip">SAFE MERGE</span></div>
+        <div class="brand-sub">Zero-backend VCF/CSV/XLSX/SQLite categorizer &amp; AES-256-GCM vault</div>
       </div>
     </div>
 
     <div class="topbar-controls">
       <select id="themeSelect" aria-label="Select color theme">
-        <option value="neon-slate">Theme: Neon Slate</option>
-        <option value="aurora-mint">Theme: Aurora Mint</option>
-        <option value="royal-cobalt">Theme: Royal Cobalt</option>
-        <option value="sunset-coral">Theme: Sunset Coral</option>
-        <option value="cyber-violet">Theme: Cyber Violet</option>
-        <option value="tropical-amber">Theme: Tropical Amber</option>
-        <option value="daylight-sky">Theme: Daylight Sky</option>
-        <option value="rose-quartz">Theme: Rose Quartz</option>
+        <option value="daylight-sky">Daylight Sky</option>
+        <option value="rose-quartz">Rose Quartz</option>
+        <option value="electric-indigo">Electric Indigo</option>
+        <option value="emerald-glass">Emerald Glass</option>
+        <option value="solar-coral">Solar Coral</option>
+        <option value="nordic-frost">Nordic Frost</option>
+        <option value="amethyst-pulse">Amethyst Pulse</option>
+        <option value="citrus-mint">Citrus Mint</option>
       </select>
-      <input id="googleEmailInput" type="email" placeholder="Gmail hint (optional, OAuth required)" aria-label="Gmail account hint" />
-      <button id="connectGoogleBtn" class="btn btn-ghost" type="button">Connect Google</button>
+      <button id="openMergeModalBtn" class="btn btn-secondary" type="button" disabled>
+        Duplicate Clusters (<span id="clusterCountBadge">0</span>)
+      </button>
       <button id="exportXlsxBtn" class="btn btn-primary" type="button" disabled>Export Excel (.xlsx)</button>
     </div>
   </header>
@@ -45,15 +45,15 @@
   <main class="shell">
     <section class="card compliance-banner" aria-label="GDPR and DPDPA privacy controls">
       <div class="compliance-copy">
-        <strong>Privacy &amp; Data Protection (GDPR Art. 6/7 &amp; India DPDPA 2023):</strong>
-        Contacts are processed strictly in your browser memory (zero backend upload). Affirmative consent is required before importing files or authorizing Google OAuth.
+        <strong>GDPR &amp; DPDPA 2023 Local-Only Mode:</strong>
+        Files stay in browser memory. Merges never delete original contacts—they create a <strong>Merged</strong> record and archive originals for full auditability.
       </div>
       <div class="compliance-actions">
         <label class="check-inline">
           <input id="consentCheckbox" type="checkbox" />
           <span>I consent to local processing</span>
         </label>
-        <button id="exportEncryptedBtn" class="btn btn-ghost btn-sm" type="button" disabled>Save Encrypted Vault (.enc)</button>
+        <button id="exportEncryptedBtn" class="btn btn-ghost btn-sm" type="button" disabled>Save Vault (.enc)</button>
         <label class="btn btn-ghost btn-sm">
           Unlock Vault (.enc)
           <input id="importEncryptedInput" type="file" accept=".enc,application/octet-stream" hidden />
@@ -64,19 +64,13 @@
 
     <section id="dropZone" class="card dropzone" aria-label="Import contacts">
       <div class="dropzone-copy">
-        <h1>Extract, Analyze &amp; Categorize Contacts</h1>
-        <p>Drop <strong>.vcf</strong>, <strong>.csv</strong>, <strong>.xlsx/.xls/.ods</strong>, <strong>.json</strong>, or <strong>.db/.sqlite</strong> backups here. Fresh zero-history load on every visit.</p>
+        <h1>Extract, Merge &amp; Categorize Contacts</h1>
+        <p>Drop <strong>.vcf</strong>, <strong>.csv</strong>, <strong>.xlsx/.xls/.ods</strong>, <strong>.json</strong>, or <strong>.db/.sqlite</strong> files. Clean zero-history load on every visit.</p>
       </div>
       <div class="dropzone-actions">
         <label class="btn btn-secondary">
           Upload Contact File(s)
-          <input
-            id="vcfFileInput"
-            type="file"
-            accept=".vcf,.vcard,.csv,.tsv,.txt,.xlsx,.xls,.ods,.json,.db,.sqlite,.sqlite3,.mdb,.accdb"
-            multiple
-            hidden
-          />
+          <input id="vcfFileInput" type="file" accept=".vcf,.vcard,.csv,.tsv,.txt,.xlsx,.xls,.ods,.json,.db,.sqlite,.sqlite3,.mdb,.accdb" multiple hidden />
         </label>
         <button id="resetColumnsBtn" class="btn btn-ghost" type="button">Reset Columns</button>
         <button id="clearAllBtn" class="btn btn-danger" type="button">Clear Table</button>
@@ -84,8 +78,8 @@
     </section>
 
     <section class="kpi-grid" aria-label="Contact KPIs">
-      <article class="kpi-card kpi-1"><span>Total Contacts</span><strong id="kpiTotal">0</strong></article>
-      <article class="kpi-card kpi-2"><span>Family &amp; Close Friend</span><strong id="kpiInner">0</strong></article>
+      <article class="kpi-card kpi-1"><span>Active &amp; Merged</span><strong id="kpiTotal">0</strong></article>
+      <article class="kpi-card kpi-2"><span>Merged Records</span><strong id="kpiMerged">0</strong></article>
       <article class="kpi-card kpi-3"><span>Professional Friend</span><strong id="kpiPro">0</strong></article>
       <article class="kpi-card kpi-4"><span>Needs Review</span><strong id="kpiReview">0</strong></article>
     </section>
@@ -103,7 +97,7 @@
         </div>
       </article>
       <article class="card chart-card">
-        <div class="chart-head"><h2>Email Domain Intelligence</h2><span class="muted">Corporate vs Free</span></div>
+        <div class="chart-head"><h2>Email Domain &amp; Region</h2><span class="muted">Corporate vs Free</span></div>
         <div id="domainBars" class="bar-list"></div>
       </article>
     </section>
@@ -112,7 +106,8 @@
       <div class="filter-inputs">
         <input id="searchInput" type="search" placeholder="Search name, phone, email, org, signal, notes..." />
         <select id="categoryFilter" aria-label="Filter by original category">
-          <option value="ALL">All Original Categories</option>
+          <option value="ALL">All Categories</option>
+          <option value="Merged">Merged</option>
           <option value="Professional Friend">Professional Friend</option>
           <option value="Friend">Friend</option>
           <option value="Close Friend">Close Friend</option>
@@ -129,10 +124,17 @@
           <option value="Relative">Suggested: Relative</option>
           <option value="Other">Suggested: Other</option>
         </select>
-        <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Smart Rules</button>
+        <label class="check-inline">
+          <input id="showArchivedCb" type="checkbox" />
+          <span>Show Archived Sources</span>
+        </label>
+        <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Rules</button>
       </div>
       <div class="scroll-meta">
         <span id="visibleCountLabel">Showing 0 contacts</span>
+        <button id="prevPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Prev</button>
+        <span id="pageIndicator" class="muted">Page 1 / 1</span>
+        <button id="nextPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Next</button>
         <button id="toggleScrollLimitBtn" class="btn btn-ghost btn-sm" type="button">Window: 20 Rows</button>
       </div>
     </section>
@@ -144,6 +146,7 @@
           <span>Select visible (<span id="selectedCountLabel">0</span>)</span>
         </label>
         <select id="bulkCategorySelect" aria-label="Bulk category">
+          <option value="Merged">Merged</option>
           <option value="Professional Friend">Professional Friend</option>
           <option value="Friend">Friend</option>
           <option value="Close Friend">Close Friend</option>
@@ -165,9 +168,9 @@
         <table id="contactsTable">
           <colgroup>
             <col style="width:46px" /><col style="width:58px" /><col style="width:190px" />
-            <col style="width:160px" /><col style="width:200px" /><col style="width:190px" />
-            <col style="width:140px" /><col style="width:170px" /><col style="width:195px" />
-            <col style="width:210px" /><col style="width:180px" />
+            <col style="width:160px" /><col style="width:195px" /><col style="width:185px" />
+            <col style="width:155px" /><col style="width:165px" /><col style="width:195px" />
+            <col style="width:205px" /><col style="width:180px" />
           </colgroup>
           <thead>
             <tr>
@@ -185,17 +188,32 @@
             </tr>
           </thead>
           <tbody id="contactsBody">
-            <tr><td colspan="11" class="empty">Tick consent above, then upload a contact file or connect Google.</td></tr>
+            <tr><td colspan="11" class="empty">Tick consent above, then upload a contact file to begin.</td></tr>
           </tbody>
         </table>
       </div>
     </section>
   </main>
 
+  <!-- Non-Destructive Duplicate Merge Modal -->
+  <div id="mergeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mergeTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="mergeTitle">Safe Duplicate Clusters (Originals Preserved)</h2>
+          <p class="muted" id="mergeSub">Creates a <strong>Merged</strong> record and archives originals without deleting them.</p>
+        </div>
+        <button id="closeMergeModalBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </div>
+      <div id="mergeClustersList" class="cluster-list"></div>
+    </div>
+  </div>
+
+  <!-- AES-256-GCM Passphrase Modal -->
   <div id="passphraseModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="passTitle">
     <div class="modal-card">
       <h2 id="passTitle">AES-256-GCM Vault Passphrase</h2>
-      <p class="muted" id="passSubtitle">Enter a strong passphrase (min 8 chars). Never reused across accounts.</p>
+      <p class="muted" id="passSubtitle">Enter a strong passphrase (min 8 chars).</p>
       <input id="passphraseInput" type="password" placeholder="Enter passphrase" autocomplete="off" />
       <div class="modal-actions">
         <button id="passCancelBtn" class="btn btn-ghost" type="button">Cancel</button>
