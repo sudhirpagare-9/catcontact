@@ -30,7 +30,7 @@
     <section id="dropZone" class="card dropzone" aria-label="Import VCF contacts">
       <div class="dropzone-copy">
         <h1>Extract &amp; Categorize Contacts</h1>
-        <p>Drop Android <strong>.vcf</strong> exports here or select files. All parsing, editing, and Excel export happen locally in your browser.</p>
+        <p>Drop Android <strong>.vcf</strong> exports here or select files. Parsing, editing, and Excel export stay in your browser.</p>
       </div>
       <div class="dropzone-actions">
         <label class="btn btn-secondary">
@@ -62,9 +62,9 @@
 
     <section class="card filterbar">
       <div class="filter-inputs">
-        <input id="searchInput" type="search" placeholder="Search name, phone, email, organization, notes..." />
-        <select id="categoryFilter" aria-label="Filter by category">
-          <option value="ALL">All Categories</option>
+        <input id="searchInput" type="search" placeholder="Search name, phone, email, organization, signal, notes..." />
+        <select id="categoryFilter" aria-label="Filter by original category">
+          <option value="ALL">All Original Categories</option>
           <option value="Professional Friend">Professional Friend</option>
           <option value="Friend">Friend</option>
           <option value="Close Friend">Close Friend</option>
@@ -72,11 +72,43 @@
           <option value="Relative">Relative</option>
           <option value="Other">Other</option>
         </select>
-        <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Rules</button>
+        <select id="suggestedFilter" aria-label="Filter by suggested category">
+          <option value="ALL">All Suggested Categories</option>
+          <option value="Professional Friend">Suggested: Professional Friend</option>
+          <option value="Friend">Suggested: Friend</option>
+          <option value="Close Friend">Suggested: Close Friend</option>
+          <option value="Family">Suggested: Family</option>
+          <option value="Relative">Suggested: Relative</option>
+          <option value="Other">Suggested: Other</option>
+        </select>
+        <button id="reclassifyBtn" class="btn btn-ghost" type="button">Re-Run Signals</button>
       </div>
       <div class="scroll-meta">
         <span id="visibleCountLabel">Showing 0 contacts</span>
         <button id="toggleScrollLimitBtn" class="btn btn-ghost btn-sm" type="button">Window: 20 Rows</button>
+      </div>
+    </section>
+
+    <section class="card bulkbar" aria-label="Bulk category assignment">
+      <div class="bulk-left">
+        <label class="check-inline">
+          <input id="selectAllVisibleCb" type="checkbox" />
+          <span>Select visible (<span id="selectedCountLabel">0</span> selected)</span>
+        </label>
+        <select id="bulkCategorySelect" aria-label="Category for bulk assignment">
+          <option value="Professional Friend">Professional Friend</option>
+          <option value="Friend">Friend</option>
+          <option value="Close Friend">Close Friend</option>
+          <option value="Family">Family</option>
+          <option value="Relative">Relative</option>
+          <option value="Other">Other</option>
+        </select>
+        <button id="applyBulkSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled>Apply to Selected</button>
+        <button id="acceptAllSuggestionsBtn" class="btn btn-ghost btn-sm" type="button">Accept All Suggestions</button>
+      </div>
+      <div class="bulk-right">
+        <input id="bulkListInput" type="text" placeholder="Paste bulk phones or emails (comma, space, or | separated)" />
+        <button id="applyBulkListBtn" class="btn btn-secondary btn-sm" type="button">Categorize List</button>
       </div>
     </section>
 
@@ -85,19 +117,21 @@
         <table>
           <thead>
             <tr>
+              <th><span class="sr-only">Select</span></th>
               <th>#</th>
               <th>Name</th>
               <th>Phones</th>
               <th>Emails</th>
               <th>Organization / Role</th>
               <th>Source</th>
-              <th>Category</th>
-              <th>Confidence</th>
+              <th>Original Category</th>
+              <th>Suggested Category</th>
+              <th>Signal / Reason</th>
               <th>Notes</th>
             </tr>
           </thead>
           <tbody id="contactsBody">
-            <tr><td colspan="9" class="empty">Upload one or more .vcf files or connect Google Contacts to begin.</td></tr>
+            <tr><td colspan="11" class="empty">Upload one or more .vcf files or connect Google Contacts to begin.</td></tr>
           </tbody>
         </table>
       </div>
