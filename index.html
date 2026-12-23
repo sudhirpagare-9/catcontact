@@ -41,8 +41,27 @@
         <span>I have read and accept the Privacy Policy and Terms of Service.</span>
       </label>
       <div class="modal-actions">
-        <button id="consentDeclineBtn" class="btn btn-danger" type="button">Decline (Keep Locked)</button>
+        <button id="consentDeclineBtn" class="btn btn-danger" type="button">Decline &amp; Close</button>
         <button id="consentAcceptBtn" class="btn btn-primary" type="button" disabled>Accept &amp; Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hard Lock Screen When User Declines -->
+  <div id="declinedLockScreen" class="declined-lock hidden" role="alertdialog" aria-modal="true" aria-labelledby="declinedTitle">
+    <div class="modal-card modal-consent">
+      <h2 id="declinedTitle">Access Declined — Session Closed</h2>
+      <p class="muted" style="margin:0;line-height:1.55;">
+        You declined the Privacy Policy and Terms of Service. File uploads and Gmail OAuth are permanently blocked for this session.
+        If your browser prevented automatic tab closing, please close this tab manually.
+      </p>
+      <div class="consent-links">
+        <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+        <span>•</span>
+        <a href="./terms.html" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+      </div>
+      <div class="modal-actions">
+        <button id="reopenConsentBtn" class="btn btn-ghost" type="button">Review Consent Again</button>
       </div>
     </div>
   </div>
