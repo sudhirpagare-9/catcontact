@@ -1,6 +1,8 @@
 const CATEGORIES = ["Merged", "Professional Friend", "Friend", "Close Friend", "Family", "Relative", "Other"];
-const THEME_KEY = "catcontact_theme_v4";
-const COL_KEY = "catcontact_cols_v4";
+const THEME_KEY = "catcontact_theme_v5";
+const COL_KEY = "catcontact_cols_v5";
+const SESSION_CACHE_KEY = "catcontact_session_cache_v5";
+const DEFAULT_GOOGLE_CLIENT_ID = "936661442646-gfmrj3tk35sfel72ejukj4vd9f08p6cp.apps.googleusercontent.com";
 const CAP_LIMIT = 20;
 
 const FREE_DOMAINS = new Set([
@@ -11,13 +13,25 @@ const ORG_ABBR_RE = /\b(pvt|ltd|llp|llc|inc|corp|co|gmbh|plc|ag|sa|org|ngo|bank|
 const ROLE_PREFIX_RE = /^(hr|admin|accounts|billing|finance|sales|marketing|support|help|info|careers|jobs|procurement|tenders|customs|legal|compliance)[._-]?/i;
 const TOLL_FREE_RE = /^(1800|1860|0800|800|888|877|866|855|844|833)\d*/;
 
-let contacts = [];
-let mergeAudit = [];
+const cacheState = {
+  contacts: [],
+  mergeAudit: [],
+  lastUpdated: "",
+  sources: { vcf: 0, sheets: 0, json: 0, sqlite: 0, gmail: 0 },
+};
+
+const columnFilters = {
+  fullName: "", phones: "", emails: "", organization: "",
+  source: "", originalCategory: "", suggestedCategory: "",
+  suggestionReason: "", notes: "",
+};
+
 let capAfter20 = true;
 let showArchived = false;
 let currentPage = 0;
 let renderToken = 0;
 let sqlJsPromise = null;
+let tokenClient = null;
 let passphraseResolver = null;
 const selectedIds = new Set();
 
@@ -28,7 +42,7 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => t.classList.add("hidden"), 3800);
+  toast._t = setTimeout(() => t.classList.add("hidden"), 4000);
 }
 
 function esc(v = "") {
@@ -45,87 +59,27 @@ function setTheme(mode) {
 
 function requireConsent() {
   if (!$("consentCheckbox")?.checked) {
-    toast("Tick 'I consent to local processing' first (GDPR / DPDPA).");
+    toast("Enable consent to process contacts locally.");
     return false;
   }
   return true;
 }
 
-function promptPassphrase(subtitle) {
-  return new Promise((resolve) => {
-    passphraseResolver = resolve;
-    $("passSubtitle").textContent = subtitle;
-    $("passphraseInput").value = "";
-    $("passphraseModal").classList.remove("hidden");
-    $("passphraseInput").focus();
-  });
-}
-
-function closePassphraseModal(val = null) {
-  $("passphraseModal").classList.add("hidden");
-  const cb = passphraseResolver;
-  passphraseResolver = null;
-  if (cb) cb(val);
-}
-
-async function deriveAesKey(passphrase, salt, usage) {
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt, iterations: 250000, hash: "SHA-256" },
-    baseKey,
-    { name: "AES-GCM", length: 256 },
-    false,
-    [usage]
-  );
-}
-
-async function exportEncryptedVault() {
-  if (!contacts.length || !requireConsent()) return;
-  const pass = await promptPassphrase("Encrypt vault locally with AES-256-GCM (min 8 chars).");
-  if (!pass || pass.length < 8) return toast("Passphrase must be at least 8 characters.");
-
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveAesKey(pass, salt, "encrypt");
-  const plain = new TextEncoder().encode(JSON.stringify({ exportedAt: new Date().toISOString(), contacts, mergeAudit }));
-  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain);
-
-  const out = new Uint8Array(salt.length + iv.length + cipher.byteLength);
-  out.set(salt, 0);
-  out.set(iv, salt.length);
-  out.set(new Uint8Array(cipher), salt.length + iv.length);
-
-  const blob = new Blob([out], { type: "application/octet-stream" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `contacts-vault-${new Date().toISOString().slice(0, 10)}.enc`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  toast("Saved encrypted vault (.enc).");
-}
-
-async function importEncryptedVault(file) {
-  if (!file || !requireConsent()) return;
-  const pass = await promptPassphrase("Enter passphrase to unlock vault (.enc).");
-  if (!pass) return;
-
-  const buf = new Uint8Array(await file.arrayBuffer());
-  if (buf.length < 29) return toast("Invalid encrypted vault file.");
-  const salt = buf.slice(0, 16), iv = buf.slice(16, 28), cipher = buf.slice(28);
-
+function syncSessionCache() {
+  cacheState.lastUpdated = new Date().toLocaleTimeString();
   try {
-    const key = await deriveAesKey(pass, salt, "decrypt");
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipher);
-    const parsed = JSON.parse(new TextDecoder().decode(plain));
-    if (!Array.isArray(parsed.contacts)) return toast("Vault payload invalid.");
-    contacts = parsed.contacts.map(hydrateContact);
-    mergeAudit = Array.isArray(parsed.mergeAudit) ? parsed.mergeAudit : [];
-    render();
-    toast(`Unlocked ${contacts.length} contact(s) into memory.`);
-  } catch (_) {
-    toast("Wrong passphrase or corrupted vault.");
-  }
+    if (cacheState.contacts.length <= 2500) {
+      sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
+        contacts: cacheState.contacts,
+        mergeAudit: cacheState.mergeAudit,
+        sources: cacheState.sources,
+        lastUpdated: cacheState.lastUpdated,
+      }));
+    }
+  } catch (_) {}
+  $("cacheStatusLabel").textContent = cacheState.contacts.length
+    ? `Cache: ${cacheState.contacts.length} rows (${cacheState.lastUpdated})`
+    : "Cache: Empty";
 }
 
 function isValidEmail(s) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(s || "").trim()); }
@@ -144,38 +98,38 @@ function analyzeContactSignals(rec) {
   const emails = Array.isArray(rec.emails) ? rec.emails : [];
 
   const reasons = [];
-  const score = { Merged: 0, "Professional Friend": 0, Friend: 0, "Close Friend": 0, Family: 0, Relative: 0, Other: 0 };
+  const score = { "Professional Friend": 0, Friend: 0, "Close Friend": 0, Family: 0, Relative: 0, Other: 0 };
   const blob = [name, org, notes, ...labels].join(" ").toLowerCase();
 
-  if (/\b(mom|mother|dad|father|wife|husband|spouse|son|daughter|brother|sister|aai|baba|family)\b/i.test(blob)) { score.Family += 5; reasons.push("family cue"); }
-  if (/\b(uncle|aunt|cousin|nephew|niece|mama|kaka|mavshi|atya|relative)\b/i.test(blob)) { score.Relative += 5; reasons.push("relative cue"); }
-  if (/\b(bestie|close friend|inner circle|bro)\b/i.test(blob)) { score["Close Friend"] += 4; reasons.push("close-friend cue"); }
-  if (/\b(friend|buddy|college|school|batchmate)\b/i.test(blob)) { score.Friend += 3; reasons.push("friend cue"); }
-  if (ORG_ABBR_RE.test(name) || ORG_ABBR_RE.test(org)) { score["Professional Friend"] += 4; reasons.push("firm/org abbr"); }
-  if (/\b(founder|ceo|cto|cfo|director|manager|vp|head|lead|engineer|consultant|advocate|ca|doctor|dr\.?|broker|cha)\b/i.test(blob)) { score["Professional Friend"] += 2; reasons.push("role title"); }
+  if (/\b(mom|mother|dad|father|wife|husband|spouse|son|daughter|brother|sister|aai|baba|family)\b/i.test(blob)) { score.Family += 5; reasons.push("family"); }
+  if (/\b(uncle|aunt|cousin|nephew|niece|mama|kaka|mavshi|atya|relative)\b/i.test(blob)) { score.Relative += 5; reasons.push("relative"); }
+  if (/\b(bestie|close friend|inner circle|bro)\b/i.test(blob)) { score["Close Friend"] += 4; reasons.push("close-friend"); }
+  if (/\b(friend|buddy|college|school|batchmate)\b/i.test(blob)) { score.Friend += 3; reasons.push("friend"); }
+  if (ORG_ABBR_RE.test(name) || ORG_ABBR_RE.test(org)) { score["Professional Friend"] += 4; reasons.push("org-abbr"); }
+  if (/\b(founder|ceo|cto|cfo|director|manager|vp|head|lead|engineer|consultant|advocate|ca|doctor|dr\.?|broker|cha)\b/i.test(blob)) { score["Professional Friend"] += 2; reasons.push("role"); }
 
   for (const em of emails) {
     const [local, domain] = String(em).toLowerCase().split("@");
     if (!domain) continue;
-    if (ROLE_PREFIX_RE.test(local || "")) { score["Professional Friend"] += 3; reasons.push(`dept ${local}@`); }
+    if (ROLE_PREFIX_RE.test(local || "")) { score["Professional Friend"] += 3; reasons.push(`dept:${local}`); }
     if (!FREE_DOMAINS.has(domain) && /\.[a-z]{2,}$/i.test(domain)) {
       const isInst = /\.(gov|edu|ac)(\.[a-z]{2})?$/i.test(domain);
       score["Professional Friend"] += isInst ? 4 : 3;
-      reasons.push(isInst ? `inst ${domain}` : `org ${domain}`);
+      reasons.push(isInst ? `inst:${domain}` : `org:${domain}`);
     } else if (FREE_DOMAINS.has(domain) && score["Professional Friend"] === 0 && score.Family === 0 && score.Relative === 0) {
       score.Friend += 1;
-      reasons.push(`personal ${domain}`);
+      reasons.push(`mail:${domain}`);
     }
   }
 
   for (const ph of phones) {
     const digits = String(ph).replace(/\D/g, "");
     const localDigits = digits.startsWith("91") && digits.length === 12 ? digits.slice(2) : digits;
-    if (TOLL_FREE_RE.test(digits) || TOLL_FREE_RE.test(localDigits)) { score["Professional Friend"] += 4; reasons.push(`service ${digits.slice(0, 4)}xx`); }
-    else if (/^(\d)\1{6,}$/.test(digits)) { score.Other += 2; reasons.push("placeholder digits"); }
+    if (TOLL_FREE_RE.test(digits) || TOLL_FREE_RE.test(localDigits)) { score["Professional Friend"] += 4; reasons.push(`svc:${digits.slice(0, 4)}`); }
+    else if (/^(\d)\1{6,}$/.test(digits)) { score.Other += 2; reasons.push("placeholder"); }
   }
 
-  const best = Object.entries(score).filter(([k]) => k !== "Merged").sort((a, b) => b[1] - a[1])[0];
+  const best = Object.entries(score).sort((a, b) => b[1] - a[1])[0];
   const suggestedCategory = best && best[1] > 0 ? best[0] : "Other";
   const confidence = best && best[1] >= 4 ? "High" : best && best[1] >= 2 ? "Medium" : "Low";
   return { suggestedCategory, confidence, suggestionReason: reasons.length ? `${confidence}: ${reasons.slice(0, 2).join(", ")}` : "Low: no signal" };
@@ -197,6 +151,11 @@ function hydrateContact(rec) {
     confidence: rec.confidence === "Manual" ? "Manual" : sig.confidence,
     category: originalCategory,
   };
+}
+
+function recomputeAllSuggestions() {
+  cacheState.contacts = cacheState.contacts.map((c) => hydrateContact(c));
+  syncSessionCache();
 }
 
 function parseVcfContacts(rawText, sourceName) {
@@ -289,74 +248,91 @@ async function parseJsonFile(file) {
   return arr.map((item) => mapGenericObjectToContact(item, `JSON: ${file.name}`)).filter(Boolean);
 }
 
-function findDuplicateClusters() {
-  const active = contacts.filter((c) => c.recordStatus !== "Archived");
-  const parent = new Map(active.map((c) => [c.id, c.id]));
-  const find = (x) => {
-    while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); }
-    return x;
-  };
-  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+function connectGmailOAuth() {
+  if (!requireConsent()) return;
+  if (!window.google?.accounts?.oauth2) return toast("Google Identity script still loading.");
+  const hint = ($("googleEmailInput")?.value || "").trim().toLowerCase();
 
+  tokenClient = window.google.accounts.oauth2.initTokenClient({
+    client_id: DEFAULT_GOOGLE_CLIENT_ID,
+    scope: "https://www.googleapis.com/auth/contacts.readonly",
+    callback: async (resp) => {
+      if (resp.error) {
+        return toast(resp.error === "access_denied"
+          ? "Gmail OAuth blocked (403): add tester in Google Cloud Console or upload .vcf/.csv/.xlsx."
+          : `Gmail OAuth error: ${resp.error}`);
+      }
+      const groups = new Map();
+      try {
+        const gr = await fetch("https://people.googleapis.com/v1/contactGroups", { headers: { Authorization: `Bearer ${resp.access_token}` } });
+        if (gr.ok) {
+          const gd = await gr.json();
+          for (const g of (gd.contactGroups || [])) groups.set(g.resourceName, g.formattedName || g.name || "");
+        }
+      } catch (_) {}
+
+      const r = await fetch(
+        "https://people.googleapis.com/v1/people/me/connections?personFields=names,phoneNumbers,emailAddresses,organizations,biographies,memberships&pageSize=200",
+        { headers: { Authorization: `Bearer ${resp.access_token}` } }
+      );
+      if (!r.ok) return toast("People API fetch failed; verify API is enabled.");
+      const data = await r.json();
+      const mapped = (data.connections || []).map((p) => hydrateContact({
+        id: crypto.randomUUID(),
+        fullName: p.names?.[0]?.displayName || "Unnamed",
+        phones: (p.phoneNumbers || []).map((x) => cleanPhone(x.value)).filter((x) => x.length >= 6),
+        emails: (p.emailAddresses || []).map((x) => String(x.value || "").toLowerCase()).filter(isValidEmail),
+        organization: [p.organizations?.[0]?.name, p.organizations?.[0]?.title].filter(Boolean).join(" • "),
+        source: "Gmail OAuth",
+        labels: (p.memberships || []).map((m) => groups.get(m.contactGroupMembership?.contactGroupResourceName)).filter(Boolean),
+        notes: p.biographies?.[0]?.value || "",
+        originalCategory: "Other",
+        confidence: "Low",
+      }));
+      cacheState.contacts = [...cacheState.contacts, ...mapped];
+      cacheState.sources.gmail += mapped.length;
+      recomputeAllSuggestions();
+      render();
+      toast(`Fetched & cached ${mapped.length} Gmail contacts.`);
+    },
+  });
+  tokenClient.requestAccessToken(hint ? { prompt: "select_account", login_hint: hint } : { prompt: "select_account" });
+}
+
+function findDuplicateClusters() {
+  const active = cacheState.contacts.filter((c) => c.recordStatus !== "Archived");
+  const parent = new Map(active.map((c) => [c.id, c.id]));
+  const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+  const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
   const keyToId = new Map();
   for (const c of active) {
-    const keys = [
-      ...c.emails.map((e) => `em:${e.toLowerCase()}`),
-      ...c.phones.map((p) => phoneTail10(p)).filter(Boolean).map((t) => `ph:${t}`),
-    ];
-    for (const k of keys) {
-      if (keyToId.has(k)) union(keyToId.get(k), c.id);
-      else keyToId.set(k, c.id);
-    }
+    const keys = [...c.emails.map((e) => `em:${e.toLowerCase()}`), ...c.phones.map(phoneTail10).filter(Boolean).map((t) => `ph:${t}`)];
+    for (const k of keys) { if (keyToId.has(k)) union(keyToId.get(k), c.id); else keyToId.set(k, c.id); }
   }
-
   const groups = new Map();
-  for (const c of active) {
-    const r = find(c.id);
-    if (!groups.has(r)) groups.set(r, []);
-    groups.get(r).push(c);
-  }
+  for (const c of active) { const r = find(c.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); }
   return [...groups.values()].filter((g) => g.length > 1);
 }
 
 function mergeClusterNonDestructive(clusterIds) {
   const idSet = new Set(clusterIds);
-  const sources = contacts.filter((c) => idSet.has(c.id) && c.recordStatus !== "Archived");
+  const sources = cacheState.contacts.filter((c) => idSet.has(c.id) && c.recordStatus !== "Archived");
   if (sources.length < 2) return;
-
   const mergedId = `mrg_${crypto.randomUUID().slice(0, 8)}`;
   const primary = [...sources].sort((a, b) => (b.fullName || "").length - (a.fullName || "").length)[0];
-  const phones = [...new Set(sources.flatMap((s) => s.phones))];
-  const emails = [...new Set(sources.flatMap((s) => s.emails))];
-  const orgs = [...new Set(sources.map((s) => s.organization).filter(Boolean))];
-  const notes = [...new Set(sources.map((s) => s.notes).filter(Boolean))].join(" | ");
-
-  // Keep every original source record untouched, only marking it Archived with mergedIntoId
-  contacts = contacts.map((c) => (idSet.has(c.id) ? { ...c, recordStatus: "Archived", mergedIntoId: mergedId } : c));
-
-  const mergedRecord = hydrateContact({
-    id: mergedId,
-    fullName: primary.fullName,
-    phones,
-    emails,
-    organization: orgs.join(" • "),
+  cacheState.contacts = cacheState.contacts.map((c) => (idSet.has(c.id) ? { ...c, recordStatus: "Archived", mergedIntoId: mergedId } : c));
+  cacheState.contacts.unshift(hydrateContact({
+    id: mergedId, fullName: primary.fullName,
+    phones: [...new Set(sources.flatMap((s) => s.phones))],
+    emails: [...new Set(sources.flatMap((s) => s.emails))],
+    organization: [...new Set(sources.map((s) => s.organization).filter(Boolean))].join(" • "),
     source: `Merged (${sources.length} originals)`,
     labels: [...new Set(sources.flatMap((s) => s.labels || []))],
-    notes,
-    originalCategory: "Merged",
-    confidence: "Manual",
-    recordStatus: "Merged",
-    sourceIds: sources.map((s) => s.id),
-  });
-
-  contacts.unshift(mergedRecord);
-  mergeAudit.push({
-    mergedId,
-    mergedAt: new Date().toISOString(),
-    sourceIds: sources.map((s) => s.id),
-    sourceNames: sources.map((s) => s.fullName),
-  });
-
+    notes: [...new Set(sources.map((s) => s.notes).filter(Boolean))].join(" | "),
+    originalCategory: "Merged", confidence: "Manual", recordStatus: "Merged", sourceIds: sources.map((s) => s.id),
+  }));
+  cacheState.mergeAudit.push({ mergedId, mergedAt: new Date().toISOString(), sourceIds: sources.map((s) => s.id), sourceNames: sources.map((s) => s.fullName) });
+  recomputeAllSuggestions();
   render();
   openMergeModal();
   toast(`Created Merged record (${sources.length} originals preserved).`);
@@ -364,74 +340,60 @@ function mergeClusterNonDestructive(clusterIds) {
 
 function openMergeModal() {
   const clusters = findDuplicateClusters();
-  const list = $("mergeClustersList");
-  if (!clusters.length) {
-    list.innerHTML = `<p class="muted">No duplicate clusters detected among active contacts.</p>`;
-  } else {
-    list.innerHTML = clusters.map((g, i) => `
-      <div class="cluster-item">
-        <div class="modal-head">
-          <strong>Cluster #${i + 1} (${g.length} records)</strong>
-          <button type="button" class="btn btn-primary btn-sm do-merge-btn" data-ids="${esc(g.map((x) => x.id).join(","))}">
-            Create Merged Record (Keep Originals)
-          </button>
-        </div>
-        <div class="cluster-sources">
-          ${g.map((c) => `<div>• <strong>${esc(c.fullName)}</strong> — ${esc(c.phones.join(", ") || "no phone")} — ${esc(c.emails.join(", ") || "no email")} <em>(${esc(c.originalCategory)})</em></div>`).join("")}
-        </div>
-      </div>
-    `).join("");
-  }
+  $("mergeClustersList").innerHTML = clusters.length ? clusters.map((g, i) => `
+    <div class="cluster-item">
+      <div class="modal-head"><strong>Cluster #${i + 1} (${g.length} records)</strong><button type="button" class="btn btn-primary btn-sm do-merge-btn" data-ids="${esc(g.map((x) => x.id).join(","))}">Merge (Keep Originals)</button></div>
+      <div class="cluster-sources">${g.map((c) => `<div>• <strong>${esc(c.fullName)}</strong> — ${esc(c.phones.join(", ") || "—")} — ${esc(c.emails.join(", ") || "—")}</div>`).join("")}</div>
+    </div>
+  `).join("") : `<p class="muted">No duplicate clusters detected.</p>`;
   $("mergeModal").classList.remove("hidden");
 }
 
 function getVisibleContacts() {
-  const q = $("searchInput").value.trim().toLowerCase();
-  const origCat = $("categoryFilter").value;
-  const sugCat = $("suggestedFilter").value;
-
-  return contacts.filter((c) => {
+  return cacheState.contacts.filter((c) => {
     if (!showArchived && c.recordStatus === "Archived") return false;
-    if (origCat !== "ALL" && c.originalCategory !== origCat) return false;
-    if (sugCat !== "ALL" && c.suggestedCategory !== sugCat) return false;
-    if (!q) return true;
-    return [c.fullName, c.organization, c.notes, c.source, c.originalCategory, c.suggestedCategory, c.suggestionReason, ...c.phones, ...c.emails].join(" ").toLowerCase().includes(q);
+    for (const [col, qRaw] of Object.entries(columnFilters)) {
+      const q = qRaw.trim().toLowerCase();
+      if (!q) continue;
+      const val = col === "phones" ? c.phones.join(" ") : col === "emails" ? c.emails.join(" ") : String(c[col] || "");
+      if (col === "originalCategory" || col === "suggestedCategory") { if (val !== qRaw) return false; }
+      else if (!val.toLowerCase().includes(q)) return false;
+    }
+    return true;
   });
 }
 
-function updateKpis() {
-  const activePool = contacts.filter((c) => c.recordStatus !== "Archived");
-  const eff = (c) => (c.confidence === "Manual" ? c.originalCategory : c.suggestedCategory) || "Other";
-  $("kpiTotal").textContent = activePool.length.toLocaleString();
-  $("kpiMerged").textContent = activePool.filter((c) => c.originalCategory === "Merged").length.toLocaleString();
-  $("kpiPro").textContent = activePool.filter((c) => eff(c) === "Professional Friend").length.toLocaleString();
-  $("kpiReview").textContent = activePool.filter((c) => c.confidence === "Low" || eff(c) === "Other").length.toLocaleString();
-}
-
-function renderAnalytics() {
-  const pool = contacts.filter((c) => c.recordStatus !== "Archived");
+function updateKpisAndAnalytics() {
+  const pool = cacheState.contacts.filter((c) => c.recordStatus !== "Archived");
   const total = pool.length;
+  $("kpiTotal").textContent = total.toLocaleString();
+  $("kpiMerged").textContent = pool.filter((c) => c.originalCategory === "Merged").length.toLocaleString();
+  $("kpiPro").textContent = pool.filter((c) => (c.suggestedCategory || c.originalCategory) === "Professional Friend").length.toLocaleString();
+
+  const scoreSum = pool.reduce((acc, c) => acc + (c.fullName ? 25 : 0) + (c.phones.length ? 30 : 0) + (c.emails.length ? 25 : 0) + (c.organization ? 20 : 0), 0);
+  $("kpiCompleteness").textContent = total ? `${Math.round(scoreSum / total)}%` : "0%";
   $("chartTotalHint").textContent = `${total.toLocaleString()} active`;
+
+  const src = cacheState.sources;
+  $("sourceMixHint").textContent = `VCF ${src.vcf} • Gmail ${src.gmail} • Sheet ${src.sheets}`;
 
   const counts = Object.fromEntries(CATEGORIES.map((k) => [k, 0]));
   const conf = { High: 0, Medium: 0, Manual: 0, Low: 0 };
-  let corpCount = 0, freeCount = 0;
+  let corp = 0, free = 0, withPhone = 0;
 
   for (const c of pool) {
     const k = c.originalCategory === "Merged" ? "Merged" : (c.suggestedCategory || "Other");
     counts[k] = (counts[k] || 0) + 1;
     conf[c.confidence] = (conf[c.confidence] || 0) + 1;
-    for (const em of c.emails) {
-      const dom = em.split("@")[1] || "";
-      if (FREE_DOMAINS.has(dom)) freeCount += 1; else if (dom) corpCount += 1;
-    }
+    if (c.phones.length) withPhone += 1;
+    for (const em of c.emails) { const dom = em.split("@")[1] || ""; if (FREE_DOMAINS.has(dom)) free += 1; else if (dom) corp += 1; }
   }
 
   const maxCat = Math.max(1, ...Object.values(counts));
   $("categoryBars").innerHTML = CATEGORIES.map((cat) => `<div class="bar-row"><span>${esc(cat)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round(((counts[cat] || 0) / maxCat) * 100)}%"></div></div><strong>${counts[cat] || 0}</strong></div>`).join("");
 
-  const maxDom = Math.max(1, corpCount, freeCount);
-  $("domainBars").innerHTML = [["Corporate / Org", corpCount], ["Free / Personal", freeCount]].map(([l, v]) => `<div class="bar-row"><span>${l}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / maxDom) * 100)}%"></div></div><strong>${v}</strong></div>`).join("");
+  const maxDom = Math.max(1, corp, free, withPhone);
+  $("domainBars").innerHTML = [["Corporate Email", corp], ["Free Email", free], ["Has Phone", withPhone]].map(([l, v]) => `<div class="bar-row"><span>${l}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / maxDom) * 100)}%"></div></div><strong>${v}</strong></div>`).join("");
 
   const colors = { High: "#10b981", Medium: "#f59e0b", Manual: "#0284c7", Low: "#94a3b8" };
   const circ = 2 * Math.PI * 44;
@@ -442,17 +404,15 @@ function renderAnalytics() {
     offset += len;
     return svgEl;
   }).join("") : `<circle cx="70" cy="70" r="44" fill="none" stroke="#94a3b8" stroke-width="16" />`;
-
   $("confidenceDonut").innerHTML = `${arcs}<text x="70" y="74" text-anchor="middle" fill="currentColor" font-size="16" font-weight="800">${total}</text>`;
   $("confidenceLegend").innerHTML = Object.entries(conf).map(([k, v]) => `<div class="legend-item"><span class="legend-dot" style="background:${colors[k]}"></span><span>${k}: <strong>${v}</strong></span></div>`).join("");
 }
 
 function buildRowHtml(c, idx) {
   const archived = c.recordStatus === "Archived";
-  const checked = selectedIds.has(c.id) ? "checked" : "";
   return `
     <tr data-id="${esc(c.id)}" class="${archived ? "is-archived" : ""}">
-      <td><input type="checkbox" class="row-cb" ${checked} aria-label="Select ${esc(c.fullName)}" /></td>
+      <td><input type="checkbox" class="row-cb" ${selectedIds.has(c.id) ? "checked" : ""} aria-label="Select ${esc(c.fullName)}" /></td>
       <td>${idx + 1}</td>
       <td contenteditable="true" data-field="fullName">${esc(c.fullName)}</td>
       <td contenteditable="true" data-field="phones">${esc(c.phones.join(" | "))}</td>
@@ -472,11 +432,11 @@ function render() {
   const filtered = getVisibleContacts();
   const clusters = findDuplicateClusters();
 
-  updateKpis();
+  updateKpisAndAnalytics();
   $("clusterCountBadge").textContent = String(clusters.length);
   $("openMergeModalBtn").disabled = clusters.length === 0;
-  $("exportXlsxBtn").disabled = contacts.length === 0;
-  $("exportEncryptedBtn").disabled = contacts.length === 0;
+  $("exportXlsxBtn").disabled = cacheState.contacts.length === 0;
+  $("exportEncryptedBtn").disabled = cacheState.contacts.length === 0;
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / CAP_LIMIT));
   if (currentPage >= totalPages) currentPage = totalPages - 1;
@@ -485,13 +445,11 @@ function render() {
   const shouldCap = capAfter20 && filtered.length > CAP_LIMIT;
   $("tableScrollBox").classList.toggle("is-capped", shouldCap);
   $("tableScrollBox").classList.toggle("is-expanded", !shouldCap);
-  $("toggleScrollLimitBtn").textContent = capAfter20 ? `Window: ${CAP_LIMIT} Rows` : "Window: All Rows";
+  $("toggleScrollLimitBtn").textContent = capAfter20 ? `Window: ${CAP_LIMIT}` : "Window: All";
   $("prevPageBtn").disabled = !shouldCap || currentPage <= 0;
   $("nextPageBtn").disabled = !shouldCap || currentPage >= totalPages - 1;
-  $("pageIndicator").textContent = `Page ${currentPage + 1} / ${totalPages}`;
-  $("visibleCountLabel").textContent = shouldCap
-    ? `Showing ${Math.min(CAP_LIMIT, filtered.length - currentPage * CAP_LIMIT)} of ${filtered.length}`
-    : `Showing ${filtered.length} records`;
+  $("pageIndicator").textContent = `${currentPage + 1} / ${totalPages}`;
+  $("visibleCountLabel").textContent = `${filtered.length} rows`;
 
   const slice = shouldCap ? filtered.slice(currentPage * CAP_LIMIT, (currentPage + 1) * CAP_LIMIT) : filtered;
   const visibleSelected = slice.filter((c) => selectedIds.has(c.id)).length;
@@ -499,11 +457,9 @@ function render() {
   $("applyBulkSelectedBtn").disabled = selectedIds.size === 0;
   $("selectAllVisibleCb").checked = slice.length > 0 && visibleSelected === slice.length;
 
-  renderAnalytics();
-
   const tbody = $("contactsBody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="11" class="empty">Tick consent above, then upload a contact file.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="empty">No matching contacts in cache.</td></tr>`;
     return;
   }
 
@@ -556,36 +512,34 @@ function initColumnResizers() {
   });
 }
 
-function exportToExcel() {
-  if (!contacts.length || !window.XLSX) return;
-  const active = contacts.filter((c) => c.recordStatus !== "Archived");
-  const archived = contacts.filter((c) => c.recordStatus === "Archived");
-
-  const toSheetRows = (list) => list.map((c, i) => ({
-    "#": i + 1, "ID": c.id, "Status": c.recordStatus, "Merged Into": c.mergedIntoId || "",
-    "Full Name": c.fullName, "Phones": c.phones.join(" | "), "Emails": c.emails.join(" | "),
-    "Organization / Role": c.organization, "Source": c.source,
-    "Original Category": c.originalCategory, "Suggested Category": c.suggestedCategory,
-    "Signal / Reason": c.suggestionReason, "Notes": c.notes,
-  }));
-
-  const catCounts = Object.fromEntries(CATEGORIES.map((k) => [k, 0]));
-  for (const c of active) catCounts[c.originalCategory] = (catCounts[c.originalCategory] || 0) + 1;
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(toSheetRows(active)), "Contacts");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mergeAudit), "Merged_Audit");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(toSheetRows(archived)), "Archived_Sources");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(CATEGORIES.map((Category) => ({ Category, Count: catCounts[Category] || 0 }))), "Summary");
-  XLSX.writeFile(wb, `contacts-safe-merge-${new Date().toISOString().slice(0, 10)}.xlsx`);
-  toast("Exported Contacts, Merged_Audit, Archived_Sources & Summary (.xlsx).");
-}
-
 function applyBulkCategory(cat, matcher) {
   let updated = 0;
-  contacts = contacts.map((c) => (matcher(c) ? (updated += 1, { ...c, originalCategory: cat, category: cat, confidence: "Manual" }) : c));
+  cacheState.contacts = cacheState.contacts.map((c) => (matcher(c) ? (updated += 1, { ...c, originalCategory: cat, category: cat, confidence: "Manual" }) : c));
+  syncSessionCache();
   render();
   toast(`Updated ${updated} contact(s) to "${cat}".`);
+}
+
+function exportToExcel() {
+  if (!cacheState.contacts.length || !window.XLSX) return;
+  const active = cacheState.contacts.filter((c) => c.recordStatus !== "Archived");
+  const archived = cacheState.contacts.filter((c) => c.recordStatus === "Archived");
+  const mapRows = (list) => list.map((c, i) => ({
+    "#": i + 1, ID: c.id, Status: c.recordStatus, "Merged Into": c.mergedIntoId || "",
+    "Full Name": c.fullName, Phones: c.phones.join(" | "), Emails: c.emails.join(" | "),
+    Organization: c.organization, Source: c.source,
+    "Original Category": c.originalCategory, "Suggested Category": c.suggestedCategory,
+    "Signal / Reason": c.suggestionReason, Notes: c.notes,
+  }));
+  const catCounts = Object.fromEntries(CATEGORIES.map((k) => [k, 0]));
+  for (const c of active) catCounts[c.originalCategory] = (catCounts[c.originalCategory] || 0) + 1;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mapRows(active)), "Contacts");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cacheState.mergeAudit), "Merged_Audit");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mapRows(archived)), "Archived_Sources");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(CATEGORIES.map((Category) => ({ Category, Count: catCounts[Category] || 0 }))), "Summary");
+  XLSX.writeFile(wb, `contacts-intelligence-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  toast("Exported Excel workbook (.xlsx).");
 }
 
 async function handleFiles(fileList) {
@@ -594,59 +548,117 @@ async function handleFiles(fileList) {
   for (const f of fileList) {
     const ext = (f.name.split(".").pop() || "").toLowerCase();
     try {
-      if (ext === "vcf" || ext === "vcard" || /vcard/i.test(f.type)) parsed.push(...parseVcfContacts(await f.text(), f.name));
-      else if (["csv", "tsv", "txt", "xlsx", "xls", "ods"].includes(ext)) parsed.push(...(await parseSpreadsheetFile(f)));
-      else if (ext === "json") parsed.push(...(await parseJsonFile(f)));
-      else if (["db", "sqlite", "sqlite3"].includes(ext)) parsed.push(...(await parseSqliteDbFile(f)));
+      if (ext === "vcf" || ext === "vcard" || /vcard/i.test(f.type)) { const rows = parseVcfContacts(await f.text(), f.name); parsed.push(...rows); cacheState.sources.vcf += rows.length; }
+      else if (["csv", "tsv", "txt", "xlsx", "xls", "ods"].includes(ext)) { const rows = await parseSpreadsheetFile(f); parsed.push(...rows); cacheState.sources.sheets += rows.length; }
+      else if (ext === "json") { const rows = await parseJsonFile(f); parsed.push(...rows); cacheState.sources.json += rows.length; }
+      else if (["db", "sqlite", "sqlite3"].includes(ext)) { const rows = await parseSqliteDbFile(f); parsed.push(...rows); cacheState.sources.sqlite += rows.length; }
       else if (ext === "mdb" || ext === "accdb") skipped.push(`${f.name} (export to .xlsx/.csv first)`);
       else skipped.push(`${f.name} (unsupported)`);
     } catch (err) { skipped.push(`${f.name} (${err.message || "error"})`); }
   }
   if (parsed.length) {
-    contacts = [...contacts, ...parsed];
+    cacheState.contacts = [...cacheState.contacts, ...parsed];
+    recomputeAllSuggestions();
     render();
-    toast(`Imported ${parsed.length} contact(s).${skipped.length ? ` Skipped: ${skipped.join("; ")}` : ""}`);
+    toast(`Cached & categorized ${parsed.length} contact(s).${skipped.length ? ` Skipped: ${skipped.join("; ")}` : ""}`);
   } else toast(skipped.length ? `Skipped: ${skipped.join("; ")}` : "No valid contacts found.");
+}
+
+async function deriveAesKey(passphrase, salt, usage) {
+  const baseKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 250000, hash: "SHA-256" }, baseKey, { name: "AES-GCM", length: 256 }, false, [usage]);
+}
+
+function promptPassphrase(subtitle) {
+  return new Promise((resolve) => {
+    passphraseResolver = resolve;
+    $("passSubtitle").textContent = subtitle;
+    $("passphraseInput").value = "";
+    $("passphraseModal").classList.remove("hidden");
+    $("passphraseInput").focus();
+  });
+}
+
+function closePassphraseModal(val = null) {
+  $("passphraseModal").classList.add("hidden");
+  const cb = passphraseResolver; passphraseResolver = null;
+  if (cb) cb(val);
+}
+
+async function exportEncryptedVault() {
+  if (!cacheState.contacts.length || !requireConsent()) return;
+  const pass = await promptPassphrase("Encrypt vault locally with AES-256-GCM (min 8 chars).");
+  if (!pass || pass.length < 8) return toast("Passphrase must be at least 8 characters.");
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveAesKey(pass, salt, "encrypt");
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify({ contacts: cacheState.contacts, mergeAudit: cacheState.mergeAudit })));
+  const out = new Uint8Array(salt.length + iv.length + cipher.byteLength);
+  out.set(salt, 0); out.set(iv, 16); out.set(new Uint8Array(cipher), 28);
+  const blob = new Blob([out], { type: "application/octet-stream" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `contacts-vault-${new Date().toISOString().slice(0, 10)}.enc`; a.click(); URL.revokeObjectURL(a.href);
+  toast("Saved encrypted vault (.enc).");
+}
+
+async function importEncryptedVault(file) {
+  if (!file || !requireConsent()) return;
+  const pass = await promptPassphrase("Enter passphrase to unlock vault (.enc).");
+  if (!pass) return;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (buf.length < 29) return toast("Invalid vault file.");
+  try {
+    const key = await deriveAesKey(pass, buf.slice(0, 16), "decrypt");
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(16, 28) }, key, buf.slice(28));
+    const parsed = JSON.parse(new TextDecoder().decode(plain));
+    if (!Array.isArray(parsed.contacts)) return toast("Vault payload invalid.");
+    cacheState.contacts = parsed.contacts.map(hydrateContact);
+    cacheState.mergeAudit = Array.isArray(parsed.mergeAudit) ? parsed.mergeAudit : [];
+    recomputeAllSuggestions();
+    render();
+    toast(`Unlocked ${cacheState.contacts.length} contact(s) into cache.`);
+  } catch (_) { toast("Wrong passphrase or corrupted vault."); }
 }
 
 $("vcfFileInput").addEventListener("change", (e) => handleFiles(e.target.files));
 $("dropZone").addEventListener("dragover", (e) => { e.preventDefault(); $("dropZone").classList.add("is-dragover"); });
 $("dropZone").addEventListener("dragleave", () => $("dropZone").classList.remove("is-dragover"));
 $("dropZone").addEventListener("drop", (e) => { e.preventDefault(); $("dropZone").classList.remove("is-dragover"); handleFiles(e.dataTransfer.files); });
+$("connectGoogleBtn").addEventListener("click", connectGmailOAuth);
 $("openMergeModalBtn").addEventListener("click", openMergeModal);
 $("closeMergeModalBtn").addEventListener("click", () => $("mergeModal").classList.add("hidden"));
-$("mergeClustersList").addEventListener("click", (e) => {
-  const btn = e.target.closest(".do-merge-btn");
-  if (!btn) return;
-  mergeClusterNonDestructive(btn.dataset.ids.split(",").filter(Boolean));
-});
+$("mergeClustersList").addEventListener("click", (e) => { const btn = e.target.closest(".do-merge-btn"); if (btn) mergeClusterNonDestructive(btn.dataset.ids.split(",").filter(Boolean)); });
 $("showArchivedCb").addEventListener("change", (e) => { showArchived = e.target.checked; currentPage = 0; render(); });
+
+document.querySelectorAll(".col-filter").forEach((inp) => {
+  const evt = inp.tagName === "SELECT" ? "change" : "input";
+  inp.addEventListener(evt, () => { columnFilters[inp.dataset.col] = inp.value; currentPage = 0; render(); });
+});
+$("clearFiltersBtn").addEventListener("click", () => {
+  Object.keys(columnFilters).forEach((k) => { columnFilters[k] = ""; });
+  document.querySelectorAll(".col-filter").forEach((inp) => { inp.value = ""; });
+  currentPage = 0; render(); toast("Cleared column filters.");
+});
+
 $("selectAllVisibleCb").addEventListener("change", (e) => { const vis = getVisibleContacts(); vis.forEach((c) => (e.target.checked ? selectedIds.add(c.id) : selectedIds.delete(c.id))); render(); });
 $("contactsBody").addEventListener("change", (e) => {
-  const id = e.target.closest("tr")?.dataset.id;
-  if (!id) return;
+  const id = e.target.closest("tr")?.dataset.id; if (!id) return;
   if (e.target.classList.contains("row-cb")) { e.target.checked ? selectedIds.add(id) : selectedIds.delete(id); render(); return; }
-  if (e.target.classList.contains("row-select")) { const row = contacts.find((c) => c.id === id); if (row) { row.originalCategory = e.target.value; row.category = e.target.value; row.confidence = "Manual"; render(); } }
+  if (e.target.classList.contains("row-select")) { const row = cacheState.contacts.find((c) => c.id === id); if (row) { row.originalCategory = e.target.value; row.category = e.target.value; row.confidence = "Manual"; syncSessionCache(); render(); } }
 });
 $("contactsBody").addEventListener("click", (e) => {
-  const btn = e.target.closest(".accept-one-btn");
-  if (!btn) return;
-  const row = contacts.find((c) => c.id === btn.dataset.id);
-  if (row) { row.originalCategory = row.suggestedCategory || "Other"; row.category = row.originalCategory; row.confidence = "Manual"; render(); toast(`Applied "${row.originalCategory}" to ${row.fullName}.`); }
+  const btn = e.target.closest(".accept-one-btn"); if (!btn) return;
+  const row = cacheState.contacts.find((c) => c.id === btn.dataset.id);
+  if (row) { row.originalCategory = row.suggestedCategory || "Other"; row.category = row.originalCategory; row.confidence = "Manual"; syncSessionCache(); render(); toast(`Applied "${row.originalCategory}".`); }
 });
 $("contactsBody").addEventListener("blur", (e) => {
-  const cell = e.target.closest("td[contenteditable]");
-  if (!cell) return;
+  const cell = e.target.closest("td[contenteditable]"); if (!cell) return;
   const id = cell.closest("tr")?.dataset.id, field = cell.dataset.field;
-  const row = contacts.find((c) => c.id === id);
-  if (!row || !field) return;
+  const row = cacheState.contacts.find((c) => c.id === id); if (!row || !field) return;
   const text = cell.textContent.trim();
   if (field === "phones") row.phones = text ? text.split("|").map(cleanPhone).filter((x) => x.length >= 6) : [];
   else if (field === "emails") row.emails = text ? text.split("|").map((x) => x.trim().toLowerCase()).filter(isValidEmail) : [];
   else row[field] = text;
-  contacts = contacts.map((c) => (c.id === id ? hydrateContact(row) : c));
-  updateKpis();
-  renderAnalytics();
+  cacheState.contacts = cacheState.contacts.map((c) => (c.id === id ? hydrateContact(row) : c));
+  syncSessionCache(); updateKpisAndAnalytics();
 }, true);
 
 $("applyBulkSelectedBtn").addEventListener("click", () => applyBulkCategory($("bulkCategorySelect").value, (c) => selectedIds.has(c.id)));
@@ -657,15 +669,10 @@ $("applyBulkListBtn").addEventListener("click", () => {
 });
 $("acceptAllSuggestionsBtn").addEventListener("click", () => {
   let count = 0;
-  contacts = contacts.map((c) => (c.recordStatus !== "Archived" && c.confidence !== "Low" && c.suggestedCategory ? (count += 1, { ...c, originalCategory: c.suggestedCategory, category: c.suggestedCategory, confidence: "Manual" }) : c));
-  render();
-  toast(`Accepted ${count} suggestion(s).`);
+  cacheState.contacts = cacheState.contacts.map((c) => (c.recordStatus !== "Archived" && c.confidence !== "Low" && c.suggestedCategory ? (count += 1, { ...c, originalCategory: c.suggestedCategory, category: c.suggestedCategory, confidence: "Manual" }) : c));
+  syncSessionCache(); render(); toast(`Accepted ${count} suggestion(s).`);
 });
 
-$("searchInput").addEventListener("input", () => { currentPage = 0; render(); });
-$("categoryFilter").addEventListener("change", () => { currentPage = 0; render(); });
-$("suggestedFilter").addEventListener("change", () => { currentPage = 0; render(); });
-$("reclassifyBtn").addEventListener("click", () => { contacts = contacts.map((c) => hydrateContact({ ...c, confidence: "Low" })); render(); toast("Re-evaluated signals."); });
 $("prevPageBtn").addEventListener("click", () => { currentPage = Math.max(0, currentPage - 1); render(); });
 $("nextPageBtn").addEventListener("click", () => { currentPage += 1; render(); });
 $("toggleScrollLimitBtn").addEventListener("click", () => { capAfter20 = !capAfter20; render(); });
@@ -673,11 +680,13 @@ $("themeSelect").addEventListener("change", (e) => setTheme(e.target.value));
 $("exportXlsxBtn").addEventListener("click", exportToExcel);
 $("exportEncryptedBtn").addEventListener("click", exportEncryptedVault);
 $("importEncryptedInput").addEventListener("change", (e) => importEncryptedVault(e.target.files?.[0]));
-$("wipeMemoryBtn").addEventListener("click", () => { contacts = []; mergeAudit = []; selectedIds.clear(); render(); toast("Wiped contact memory."); });
-$("clearAllBtn").addEventListener("click", () => { contacts = []; mergeAudit = []; selectedIds.clear(); render(); toast("Cleared table."); });
+const wipeAll = () => { cacheState.contacts = []; cacheState.mergeAudit = []; cacheState.sources = { vcf: 0, sheets: 0, json: 0, sqlite: 0, gmail: 0 }; selectedIds.clear(); try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} syncSessionCache(); render(); toast("Wiped session cache."); };
+$("wipeMemoryBtn").addEventListener("click", wipeAll);
+$("clearAllBtn").addEventListener("click", wipeAll);
 $("passCancelBtn").addEventListener("click", () => closePassphraseModal(null));
 $("passConfirmBtn").addEventListener("click", () => closePassphraseModal($("passphraseInput").value));
 
-setTheme(localStorage.getItem(THEME_KEY) || "daylight-sky");
+setTheme(localStorage.getItem(THEME_KEY) || "cobalt-pulse");
 initColumnResizers();
+syncSessionCache();
 render();
