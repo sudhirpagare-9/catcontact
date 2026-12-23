@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>Privacy Policy | ContactPulse</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-theme="daylight-sky">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">CP</div>
+      <div>
+        <div class="brand-title">ContactPulse <span class="badge-chip">PRIVACY POLICY</span></div>
+        <div class="brand-sub">GDPR &amp; India DPDPA 2023 • Local-First Processing</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <a class="btn btn-ghost" href="./index.html">← Back to App</a>
+      <a class="btn btn-secondary" href="./terms.html">Terms of Service</a>
+    </div>
+  </header>
+
+  <main class="shell" style="max-width:960px;">
+    <section class="card" style="display:grid;gap:14px;line-height:1.65;">
+      <div>
+        <h1 style="margin:0 0 6px;">Privacy Policy</h1>
+        <p class="muted" style="margin:0;">Effective Date: December 23, 2026 • Application: <strong>ContactPulse</strong> (<code>https://sudhirpagare-9.github.io/catcontact/</code>)</p>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">1. Zero-Backend Local Processing</h2>
+        <p style="margin:0;">
+          ContactPulse is a purely client-side web application hosted on GitHub Pages. All contact files you upload
+          (<code>.vcf</code>, <code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>, <code>.ods</code>, <code>.json</code>, <code>.db</code>/<code>.sqlite</code>)
+          and any contacts retrieved via optional Google OAuth are parsed, categorized, merged, and exported directly inside your browser memory.
+          No contact records are uploaded to, stored on, or shared with any EmpowerSystems or third-party backend server.
+        </p>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">2. Google User Data &amp; OAuth Scope Usage</h2>
+        <p style="margin:0;">
+          If you choose to use the optional <strong>Connect Gmail OAuth</strong> feature, ContactPulse requests the read-only scope
+          <code>https://www.googleapis.com/auth/contacts.readonly</code> solely to fetch your Google Contacts and contact group labels into your
+          local browser session so you can categorize them and export an editable Excel (<code>.xlsx</code>) workbook or encrypted vault (<code>.enc</code>).
+          ContactPulse's use of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements.
+          We do not sell, rent, transfer, or use Google user data for advertising, analytics tracking, or AI model training.
+        </p>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">3. Consent &amp; Legal Basis (GDPR &amp; India DPDPA 2023)</h2>
+        <p style="margin:0;">
+          Processing begins only after your affirmative action (checking the consent control, uploading a file, or authorizing Google OAuth).
+          You may withdraw consent at any time by closing the tab or clicking <strong>Wipe Cache</strong> / <strong>Clear All</strong>.
+        </p>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">4. Caching, Encryption &amp; Data Retention</h2>
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><strong>Session Cache:</strong> When active, up to 2,500 rows may be held temporarily in browser <code>sessionStorage</code> for tab responsiveness and are cleared when you click <strong>Wipe Cache</strong> or close the tab.</li>
+          <li><strong>Encrypted Vaults (<code>.enc</code>):</strong> Optional saved backups use client-side AES-256-GCM with PBKDF2-SHA256 (250,000 iterations) using a passphrase known only to you.</li>
+          <li><strong>Preferences Only:</strong> Non-PII UI preferences (such as selected color theme and column widths) may be stored in browser <code>localStorage</code>.</li>
+        </ul>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">5. Security &amp; Your Responsibility</h2>
+        <p style="margin:0;">
+          GitHub Pages serves the application over HTTPS, and the page enforces a strict Content Security Policy (CSP).
+          Because processing happens in your browser, you are responsible for keeping your device, browser extensions, and exported <code>.xlsx</code>/<code>.enc</code> files secure.
+        </p>
+      </div>
+
+      <div>
+        <h2 style="margin:0 0 6px;font-size:1.05rem;">6. Contact &amp; Grievance Officer</h2>
+        <p style="margin:0;">
+          For privacy questions, data-rights inquiries, or OAuth concerns, contact the developer at:
+          <strong><a href="mailto:sudhirpagare@gmail.com">sudhirpagare@gmail.com</a></strong>.
+        </p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
