@@ -3,6 +3,7 @@ const THEME_KEY = "catcontact_theme_v6";
 const COL_KEY = "catcontact_cols_v6";
 const SESSION_CACHE_KEY = "catcontact_session_cache_v6";
 const CONSENT_SESSION_KEY = "catcontact_consent_v6";
+const DECLINED_SESSION_KEY = "catcontact_declined_v6";
 const DEFAULT_GOOGLE_CLIENT_ID = "936661442646-gfmrj3tk35sfel72ejukj4vd9f08p6cp.apps.googleusercontent.com";
 const CAP_LIMIT = 20;
 
@@ -78,13 +79,48 @@ function applyConsentState(accepted, showModalIfFalse = false) {
   if ($("modalConsentCheckbox")) $("modalConsentCheckbox").checked = accepted;
   if ($("consentAcceptBtn")) $("consentAcceptBtn").disabled = !accepted;
   try {
-    if (accepted) sessionStorage.setItem(CONSENT_SESSION_KEY, "1");
-    else sessionStorage.removeItem(CONSENT_SESSION_KEY);
+    if (accepted) {
+      sessionStorage.setItem(CONSENT_SESSION_KEY, "1");
+      sessionStorage.removeItem(DECLINED_SESSION_KEY);
+    } else {
+      sessionStorage.removeItem(CONSENT_SESSION_KEY);
+    }
   } catch (_) {}
   syncConsentGate();
   if ($("consentModal")) {
     $("consentModal").classList.toggle("hidden", accepted || !showModalIfFalse);
   }
+}
+
+function lockAppCompletely() {
+  cacheState.contacts = [];
+  cacheState.mergeAudit = [];
+  cacheState.sources = { vcf: 0, sheets: 0, json: 0, sqlite: 0, gmail: 0 };
+  selectedIds.clear();
+  try {
+    sessionStorage.removeItem(SESSION_CACHE_KEY);
+    sessionStorage.removeItem(CONSENT_SESSION_KEY);
+    sessionStorage.setItem(DECLINED_SESSION_KEY, "1");
+  } catch (_) {}
+
+  applyConsentState(false, false);
+  $("consentModal")?.classList.add("hidden");
+  $("declinedLockScreen")?.classList.remove("hidden");
+  document.querySelector("main.shell")?.classList.add("hidden");
+  document.querySelector("header.topbar")?.classList.add("hidden");
+  syncSessionCache();
+  render();
+
+  try { window.open("", "_self"); window.close(); } catch (_) {}
+  try { window.close(); } catch (_) {}
+}
+
+function restoreConsentModalFromDeclined() {
+  try { sessionStorage.removeItem(DECLINED_SESSION_KEY); } catch (_) {}
+  $("declinedLockScreen")?.classList.add("hidden");
+  document.querySelector("main.shell")?.classList.remove("hidden");
+  document.querySelector("header.topbar")?.classList.remove("hidden");
+  applyConsentState(false, true);
 }
 
 function requireConsent() {
@@ -482,7 +518,8 @@ async function importEncryptedVault(file) {
 
 $("modalConsentCheckbox")?.addEventListener("change", (e) => { $("consentAcceptBtn").disabled = !e.target.checked; });
 $("consentAcceptBtn")?.addEventListener("click", () => { applyConsentState(true, false); toast("Consent granted. Upload and Gmail OAuth unlocked."); });
-$("consentDeclineBtn")?.addEventListener("click", () => { applyConsentState(false, false); toast("Declined. Upload and Gmail OAuth remain locked."); });
+$("consentDeclineBtn")?.addEventListener("click", lockAppCompletely);
+$("reopenConsentBtn")?.addEventListener("click", restoreConsentModalFromDeclined);
 $("consentCheckbox")?.addEventListener("change", (e) => { applyConsentState(e.target.checked, false); toast(e.target.checked ? "Consent granted." : "Consent withdrawn; tools locked."); });
 
 $("vcfFileInput").addEventListener("change", (e) => handleFiles(e.target.files));
@@ -518,7 +555,13 @@ $("passConfirmBtn").addEventListener("click", () => closePassphraseModal($("pass
 
 setTheme(localStorage.getItem(THEME_KEY) || "daylight-sky");
 initColumnResizers();
-const priorConsent = (() => { try { return sessionStorage.getItem(CONSENT_SESSION_KEY) === "1"; } catch (_) { return false; } })();
-applyConsentState(priorConsent, !priorConsent);
-syncSessionCache();
-render();
+
+const wasDeclined = (() => { try { return sessionStorage.getItem(DECLINED_SESSION_KEY) === "1"; } catch (_) { return false; } })();
+if (wasDeclined) {
+  lockAppCompletely();
+} else {
+  const priorConsent = (() => { try { return sessionStorage.getItem(CONSENT_SESSION_KEY) === "1"; } catch (_) { return false; } })();
+  applyConsentState(priorConsent, !priorConsent);
+  syncSessionCache();
+  render();
+}
