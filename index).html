@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' https://cdn.sheetjs.com https://cdnjs.cloudflare.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://people.googleapis.com https://oauth2.googleapis.com https://accounts.google.com; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+  />
+  <title>ContactPulse | GDPR &amp; DPDPA Contacts Intelligence</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body data-theme="daylight-sky">
+  <!-- Blocking First-Visit Consent Modal -->
+  <div id="consentModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="consentModalTitle">
+    <div class="modal-card modal-consent">
+      <div class="brand" style="margin-bottom:4px;">
+        <div class="brand-logo" aria-hidden="true">CP</div>
+        <div>
+          <h2 id="consentModalTitle">Consent Required Before Using ContactPulse</h2>
+          <div class="brand-sub">GDPR Art. 6/7 &amp; India DPDPA 2023 • Client-Side Only</div>
+        </div>
+      </div>
+      <p class="muted" style="margin:0;line-height:1.55;">
+        ContactPulse processes <strong>.vcf</strong>, <strong>.csv</strong>, <strong>.xlsx/.xls/.ods</strong>, <strong>.json</strong>,
+        <strong>.db/.sqlite</strong> files, and optional <strong>Gmail OAuth</strong> contacts locally inside your browser.
+        No contact records are uploaded to any backend server.
+      </p>
+      <div class="consent-links">
+        <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Read Privacy Policy</a>
+        <span>•</span>
+        <a href="./terms.html" target="_blank" rel="noopener noreferrer">Read Terms of Service</a>
+      </div>
+      <label class="check-inline">
+        <input id="modalConsentCheckbox" type="checkbox" />
+        <span>I have read and accept the Privacy Policy and Terms of Service.</span>
+      </label>
+      <div class="modal-actions">
+        <button id="consentDeclineBtn" class="btn btn-danger" type="button">Decline (Keep Locked)</button>
+        <button id="consentAcceptBtn" class="btn btn-primary" type="button" disabled>Accept &amp; Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">CP</div>
+      <div>
+        <div class="brand-title">ContactPulse <span class="badge-chip">GDPR • DPDPA</span></div>
+        <div class="brand-sub">Dynamic VCF &amp; Gmail Contacts → Editable Excel</div>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <select id="themeSelect" aria-label="Select color theme">
+        <option value="daylight-sky">Daylight Sky</option>
+        <option value="rose-quartz">Rose Quartz</option>
+        <option value="cobalt-pulse">Cobalt Pulse</option>
+        <option value="hyper-pop">Hyper Pop</option>
+        <option value="neon-arcade">Neon Arcade</option>
+        <option value="emerald-grid">Emerald Grid</option>
+        <option value="warm-parchment">Warm Parchment</option>
+        <option value="calm-slate">Calm Slate</option>
+      </select>
+      <input id="googleEmailInput" type="email" placeholder="Gmail hint (optional)" aria-label="Gmail account hint" />
+      <button id="connectGoogleBtn" class="btn btn-secondary" type="button" disabled>Connect Gmail OAuth</button>
+      <button id="openMergeModalBtn" class="btn btn-ghost" type="button" disabled>
+        Clusters (<span id="clusterCountBadge">0</span>)
+      </button>
+      <button id="exportXlsxBtn" class="btn btn-primary" type="button" disabled>Export Excel (.xlsx)</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="card compliance-banner" aria-label="GDPR and DPDPA privacy controls">
+      <div class="compliance-copy">
+        <strong>GDPR &amp; India DPDPA 2023 Consent Required:</strong>
+        Contacts stay in your browser/session cache (zero backend upload). Review our
+        <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a> and
+        <a href="./terms.html" target="_blank" rel="noopener noreferrer">Terms of Service</a>.
+        <span class="cache-pill" id="cacheStatusLabel">Cache: Empty</span>
+      </div>
+      <div class="compliance-actions">
+        <label class="check-inline">
+          <input id="consentCheckbox" type="checkbox" />
+          <span>I agree to <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Privacy</a> &amp; <a href="./terms.html" target="_blank" rel="noopener noreferrer">Terms</a></span>
+        </label>
+        <button id="exportEncryptedBtn" class="btn btn-ghost btn-sm" type="button" disabled>Save Vault (.enc)</button>
+        <label class="btn btn-ghost btn-sm is-consent-locked" id="unlockVaultLabel">
+          Unlock (.enc)
+          <input id="importEncryptedInput" type="file" accept=".enc,application/octet-stream" disabled hidden />
+        </label>
+        <button id="wipeMemoryBtn" class="btn btn-danger btn-sm" type="button">Wipe Cache</button>
+      </div>
+    </section>
+
+    <section id="dropZone" class="card dropzone is-consent-locked" aria-label="Import contacts">
+      <div class="dropzone-copy">
+        <h1>Extract, Merge &amp; Categorize Contacts</h1>
+        <p>Drop <strong>.vcf</strong>, <strong>.csv</strong>, <strong>.xlsx/.xls/.ods</strong>, <strong>.json</strong>, or <strong>.db/.sqlite</strong> files. Clean zero-history load on every visit.</p>
+      </div>
+      <div class="dropzone-actions">
+        <label class="btn btn-primary">
+          Upload Contact File(s)
+          <input id="vcfFileInput" type="file" accept=".vcf,.vcard,.csv,.tsv,.txt,.xlsx,.xls,.ods,.json,.db,.sqlite,.sqlite3,.mdb,.accdb" disabled multiple hidden />
+        </label>
+        <button id="resetColumnsBtn" class="btn btn-ghost" type="button">Reset Columns</button>
+        <button id="clearFiltersBtn" class="btn btn-ghost" type="button">Reset Filters</button>
+        <button id="clearAllBtn" class="btn btn-danger" type="button">Clear All</button>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Contact KPIs">
+      <article class="kpi-card kpi-1"><span>Active &amp; Merged</span><strong id="kpiTotal">0</strong></article>
+      <article class="kpi-card kpi-2"><span>Merged Records</span><strong id="kpiMerged">0</strong></article>
+      <article class="kpi-card kpi-3"><span>Professional Friend</span><strong id="kpiPro">0</strong></article>
+      <article class="kpi-card kpi-4"><span>Completeness Avg</span><strong id="kpiCompleteness">0%</strong></article>
+    </section>
+
+    <section class="analytics-grid" aria-label="Dynamic analytics dashboard">
+      <article class="card chart-card">
+        <div class="chart-head"><h2>Dynamic Category Mix</h2><span class="muted" id="chartTotalHint">0 active</span></div>
+        <div id="categoryBars" class="bar-list"></div>
+      </article>
+      <article class="card chart-card">
+        <div class="chart-head"><h2>Confidence &amp; Sources</h2><span class="muted" id="sourceMixHint">VCF 0 • Gmail 0 • Sheet 0</span></div>
+        <div class="donut-wrap">
+          <svg id="confidenceDonut" viewBox="0 0 140 140" class="donut-svg" role="img" aria-label="Confidence breakdown"></svg>
+          <div id="confidenceLegend" class="legend-list"></div>
+        </div>
+      </article>
+      <article class="card chart-card">
+        <div class="chart-head"><h2>Domain &amp; Channel Analytics</h2><span class="muted">Live cache telemetry</span></div>
+        <div id="domainBars" class="bar-list"></div>
+      </article>
+    </section>
+
+    <section class="card bulkbar" aria-label="Bulk category assignment">
+      <div class="bulk-left">
+        <label class="check-inline">
+          <input id="selectAllVisibleCb" type="checkbox" />
+          <span>Select filtered (<span id="selectedCountLabel">0</span>)</span>
+        </label>
+        <select id="bulkCategorySelect" aria-label="Bulk category">
+          <option value="Merged">Merged</option>
+          <option value="Professional Friend">Professional Friend</option>
+          <option value="Friend">Friend</option>
+          <option value="Close Friend">Close Friend</option>
+          <option value="Family">Family</option>
+          <option value="Relative">Relative</option>
+          <option value="Other">Other</option>
+        </select>
+        <button id="applyBulkSelectedBtn" class="btn btn-primary btn-sm" type="button" disabled>Apply to Selected</button>
+        <button id="acceptAllSuggestionsBtn" class="btn btn-ghost btn-sm" type="button">Accept All Suggestions</button>
+        <label class="check-inline">
+          <input id="showArchivedCb" type="checkbox" />
+          <span>Show Archived</span>
+        </label>
+      </div>
+      <div class="bulk-right">
+        <input id="bulkListInput" type="text" placeholder="Bulk phones/emails (comma, space, |)" />
+        <button id="applyBulkListBtn" class="btn btn-secondary btn-sm" type="button">Categorize List</button>
+        <span id="visibleCountLabel" class="muted">0 rows</span>
+        <button id="prevPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Prev</button>
+        <span id="pageIndicator" class="muted">1 / 1</span>
+        <button id="nextPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Next</button>
+        <button id="toggleScrollLimitBtn" class="btn btn-ghost btn-sm" type="button">Window: 20</button>
+      </div>
+    </section>
+
+    <section class="card table-card">
+      <div id="tableScrollBox" class="table-scroll is-capped" tabindex="0" aria-label="Contacts table with scroll after 20 rows">
+        <table id="contactsTable">
+          <colgroup>
+            <col style="width:46px" /><col style="width:58px" /><col style="width:185px" />
+            <col style="width:155px" /><col style="width:190px" /><col style="width:180px" />
+            <col style="width:150px" /><col style="width:165px" /><col style="width:195px" />
+            <col style="width:205px" /><col style="width:175px" />
+          </colgroup>
+          <thead>
+            <tr class="head-titles">
+              <th><span class="sr-only">Select</span><div class="col-resizer"></div></th>
+              <th>#<div class="col-resizer"></div></th>
+              <th>Name<div class="col-resizer"></div></th>
+              <th>Phones<div class="col-resizer"></div></th>
+              <th>Emails<div class="col-resizer"></div></th>
+              <th>Organization<div class="col-resizer"></div></th>
+              <th>Source<div class="col-resizer"></div></th>
+              <th>Original Category<div class="col-resizer"></div></th>
+              <th>Suggested Category<div class="col-resizer"></div></th>
+              <th>Signal / Reason<div class="col-resizer"></div></th>
+              <th>Notes<div class="col-resizer"></div></th>
+            </tr>
+            <tr class="head-filters">
+              <th></th><th></th>
+              <th><input class="col-filter" data-col="fullName" placeholder="Filter name..." /></th>
+              <th><input class="col-filter" data-col="phones" placeholder="Filter phone..." /></th>
+              <th><input class="col-filter" data-col="emails" placeholder="Filter email..." /></th>
+              <th><input class="col-filter" data-col="organization" placeholder="Filter org..." /></th>
+              <th><input class="col-filter" data-col="source" placeholder="Filter source..." /></th>
+              <th>
+                <select class="col-filter" data-col="originalCategory">
+                  <option value="">All</option>
+                  <option value="Merged">Merged</option>
+                  <option value="Professional Friend">Professional Friend</option>
+                  <option value="Friend">Friend</option>
+                  <option value="Close Friend">Close Friend</option>
+                  <option value="Family">Family</option>
+                  <option value="Relative">Relative</option>
+                  <option value="Other">Other</option>
+                </select>
+              </th>
+              <th>
+                <select class="col-filter" data-col="suggestedCategory">
+                  <option value="">All</option>
+                  <option value="Professional Friend">Professional Friend</option>
+                  <option value="Friend">Friend</option>
+                  <option value="Close Friend">Close Friend</option>
+                  <option value="Family">Family</option>
+                  <option value="Relative">Relative</option>
+                  <option value="Other">Other</option>
+                </select>
+              </th>
+              <th><input class="col-filter" data-col="suggestionReason" placeholder="Filter signal..." /></th>
+              <th><input class="col-filter" data-col="notes" placeholder="Filter notes..." /></th>
+            </tr>
+          </thead>
+          <tbody id="contactsBody">
+            <tr><td colspan="11" class="empty">Accept consent above, then upload a contact file or connect Gmail OAuth.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="card site-footer" role="contentinfo">
+      <div class="footer-links">
+        <a href="./privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+        <span>•</span>
+        <a href="./terms.html" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+        <span>•</span>
+        <a href="mailto:sudhirpagare@gmail.com">Developer Contact</a>
+      </div>
+      <p class="footer-disclaimer">
+        <strong>Disclaimer &amp; Limitation of Liability:</strong> ContactPulse is provided on an <em>"as is"</em> and <em>"as available"</em> basis at zero cost, without warranties of any kind (express or implied), including accuracy, completeness, or fitness for a particular purpose.
+        Suggested categories and duplicate-merge clusters are produced by local rule-based heuristics and must be reviewed before use.
+        All file parsing and optional Google OAuth fetching run locally in your browser with zero backend contact storage.
+        To the maximum extent permitted by applicable law, the developer shall not be liable for any direct, indirect, incidental, or consequential damages, including accidental data loss, misclassifications, forgotten vault passphrases, or third-party API interruptions.
+      </p>
+      <p class="footer-copy">© 2026 ContactPulse. Use of this tool indicates acceptance of the Privacy Policy and Terms of Service.</p>
+    </footer>
+  </main>
+
+  <div id="mergeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mergeTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="mergeTitle">Safe Duplicate Clusters (Originals Preserved)</h2>
+          <p class="muted">Creates a <strong>Merged</strong> record and archives source entries without deleting them.</p>
+        </div>
+        <button id="closeMergeModalBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </div>
+      <div id="mergeClustersList" class="cluster-list"></div>
+    </div>
+  </div>
+
+  <div id="passphraseModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="passTitle">
+    <div class="modal-card">
+      <h2 id="passTitle">AES-256-GCM Vault Passphrase</h2>
+      <p class="muted" id="passSubtitle">Enter a passphrase (min 8 chars).</p>
+      <input id="passphraseInput" type="password" placeholder="Enter passphrase" autocomplete="off" />
+      <div class="modal-actions">
+        <button id="passCancelBtn" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="passConfirmBtn" class="btn btn-primary" type="button">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
